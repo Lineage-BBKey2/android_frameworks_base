@@ -3467,8 +3467,10 @@ public final class PowerManagerService extends SystemService
                                     }
                                 }
 
-                                mKeyboardLight.setBrightness(mKeyboardVisible ?
-                                        keyboardBrightness : BRIGHTNESS_OFF_FLOAT);
+                                // Athena and Luna have permanently exposed keyboards.
+                                // Settings, scaling and timeouts already determine
+                                // whether their backlight should be on.
+                                mKeyboardLight.setBrightness(keyboardBrightness);
                             }
                         }
                     } else {
@@ -5297,6 +5299,7 @@ public final class PowerManagerService extends SystemService
             pw.println("  mButtonBrightness=" + mButtonBrightness);
             pw.println("  mButtonBrightnessOverrideFromWindowManager="
                     + mButtonBrightnessOverrideFromWindowManager);
+            pw.println("  mKeyboardVisible=" + mKeyboardVisible);
             pw.println("  mKeyboardBrightness=" + mKeyboardBrightness);
             pw.println("  mUserActivityTimeoutOverrideFromWindowManager="
                     + mUserActivityTimeoutOverrideFromWindowManager);
