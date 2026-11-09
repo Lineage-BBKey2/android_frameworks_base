@@ -1188,8 +1188,11 @@ const char* AnrTimerService::statusString(Status s) {
 }
 
 AnrTimerService::timer_id_t AnrTimerService::start(int pid, int uid, nsecs_t timeout) {
+    // The hosting process must remain runnable to deliver and handle timer expiration.
+    // Freezing it would also stop the timer thread and prevent normal recovery.
+    const bool useFreezer = freeze_ && pid != 0 && pid != getpid();
     AutoMutex _l(lock_);
-    Timer t(pid, uid, timeout, extend_, freeze_, tracer_.getConfig(pid));
+    Timer t(pid, uid, timeout, extend_, useFreezer, tracer_.getConfig(pid));
     insertLocked(t);
     t.start();
     counters_.started++;
