@@ -31,6 +31,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.PackageManager.NameNotFoundException;
 import android.database.ContentObserver;
 import android.media.AudioAttributes;
+import android.media.CallVolumeSliderRange;
 import android.media.AudioManager;
 import android.media.AudioSystem;
 import android.media.IAudioService;
@@ -140,6 +141,9 @@ public class VolumeDialogControllerImpl implements VolumeDialogController, Dumpa
     private final MediaRouter2Manager mRouter2Manager;
     private final WakefulnessLifecycle mWakefulnessLifecycle;
     private final AudioManager mAudio;
+    // Worker-thread state. The dialog uses native call levels on local routes;
+    // AudioManager still receives its original (possibly SCO-expanded) indices.
+    private CallVolumeSliderRange mCallVolumeRange = CallVolumeSliderRange.identity(0, 0);
     private final IAudioService mAudioService;
     private final NotificationManager mNoMan;
     private final SettingObserver mObserver;
@@ -274,19 +278,41 @@ public class VolumeDialogControllerImpl implements VolumeDialogController, Dumpa
     }
 
     protected void setAudioManagerStreamVolume(int stream, int level, int flag) {
+        if (stream == AudioManager.STREAM_VOICE_CALL) {
+            if (updateCallVolumeRangeW()) {
+                // A route change made the displayed range stale. Refresh it
+                // rather than interpreting an old slider position in a new range.
+                onGetStateW();
+                return;
+            }
+            level = mCallVolumeRange.toFramework(level);
+        }
         mAudio.setStreamVolume(stream, level, flag);
     }
 
     protected int getAudioManagerStreamVolume(int stream) {
-        return mAudio.getLastAudibleStreamVolume(stream);
+        final int level = mAudio.getLastAudibleStreamVolume(stream);
+        return stream == AudioManager.STREAM_VOICE_CALL
+                ? mCallVolumeRange.toDisplay(level) : level;
     }
 
     protected int getAudioManagerStreamMaxVolume(int stream) {
-        return mAudio.getStreamMaxVolume(stream);
+        return stream == AudioManager.STREAM_VOICE_CALL
+                ? mCallVolumeRange.displayMax : mAudio.getStreamMaxVolume(stream);
     }
 
     protected int getAudioManagerStreamMinVolume(int stream) {
-        return mAudio.getStreamMinVolumeInt(stream);
+        return stream == AudioManager.STREAM_VOICE_CALL
+                ? mCallVolumeRange.displayMin : mAudio.getStreamMinVolumeInt(stream);
+    }
+
+    /** Update dialog units without changing AudioManager or Bluetooth units. */
+    private boolean updateCallVolumeRangeW() {
+        final CallVolumeSliderRange range = CallVolumeSliderRange.forStream(
+                mAudio, AudioManager.STREAM_VOICE_CALL);
+        final boolean changed = !range.sameBounds(mCallVolumeRange);
+        mCallVolumeRange = range;
+        return changed;
     }
 
     public void register() {
@@ -342,6 +368,7 @@ public class VolumeDialogControllerImpl implements VolumeDialogController, Dumpa
         pw.println(VolumeDialogControllerImpl.class.getSimpleName() + " state:");
         pw.print("  mVolumePolicy: "); pw.println(mVolumePolicy);
         pw.print("  mState: "); pw.println(mState.toString(4));
+        pw.print("  mCallVolumeRange: "); pw.println(mCallVolumeRange);
         pw.print("  mHasVibrator: "); pw.println(mHasVibrator);
         synchronized (mMediaSessionsCallbacksW.mRemoteStreams) {
             pw.print("  mRemoteStreams: ");
@@ -579,6 +606,12 @@ public class VolumeDialogControllerImpl implements VolumeDialogController, Dumpa
         if (showUI) {
             changed |= updateActiveStreamW(stream);
         }
+        if (stream == AudioManager.STREAM_VOICE_CALL) {
+            changed |= updateCallVolumeRangeW();
+            final StreamState ss = streamStateW(stream);
+            ss.levelMin = getAudioManagerStreamMinVolume(stream);
+            ss.levelMax = Math.max(1, getAudioManagerStreamMaxVolume(stream));
+        }
         int lastAudibleStreamVolume = getAudioManagerStreamVolume(stream);
         changed |= updateStreamLevelW(stream, lastAudibleStreamVolume);
         changed |= checkRoutedToBluetoothW(showUI ? AudioManager.STREAM_MUSIC : stream);
@@ -644,6 +677,7 @@ public class VolumeDialogControllerImpl implements VolumeDialogController, Dumpa
     }
 
     private void onGetStateW() {
+        updateCallVolumeRangeW();
         for (int stream : STREAMS.keySet()) {
             updateStreamLevelW(stream, getAudioManagerStreamVolume(stream));
             streamStateW(stream).levelMin = getAudioManagerStreamMinVolume(stream);
