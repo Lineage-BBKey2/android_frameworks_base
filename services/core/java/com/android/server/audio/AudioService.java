@@ -9588,8 +9588,29 @@ public class AudioService extends IAudioService.Stub
 
         public boolean adjustIndex(int deltaIndex, int device, String caller,
                 boolean hasModifyAudioSettings) {
-            return setIndex(getIndex(device) + deltaIndex, device, caller,
-                    hasModifyAudioSettings);
+            final int index = getIndex(device);
+            final float factor = getIndexStepFactor();
+            if (replaceStreamBtSco() && mStreamType == AudioSystem.STREAM_VOICE_CALL
+                    && !isStreamBluetoothComm(mStreamType) && factor > 1.f && deltaIndex != 0) {
+                // adjustStreamVolume() passes one raise/lower request here.
+                // Its truncated 10*factor delta accumulates rounding errors,
+                // especially when lowering from the maximum. Select the adjacent
+                // native level instead, then store a canonical SDK index for it.
+                final int nativeMin = MIN_STREAM_VOLUME[mStreamType];
+                final int nativeMax = MAX_STREAM_VOLUME[mStreamType];
+                if (nativeMax > nativeMin) {
+                    final int sdkIndex = (index + 5) / 10;
+                    // Match setStreamVolumeIndex()'s SDK-to-native conversion.
+                    final int nativeIndex = (int) (mIndexMin
+                            + (sdkIndex * 10 - mIndexMin) / factor + 5) / 10;
+                    final int target = Math.max(nativeMin, Math.min(nativeMax,
+                            nativeIndex + (deltaIndex > 0 ? 1 : -1)));
+                    final int targetIndex = nativeIndex == target ? index
+                            : mIndexMin + 10 * Math.round((target - nativeMin) * factor);
+                    return setIndex(targetIndex, device, caller, hasModifyAudioSettings);
+                }
+            }
+            return setIndex(index + deltaIndex, device, caller, hasModifyAudioSettings);
         }
 
         public boolean setIndex(int index, int device, String caller,

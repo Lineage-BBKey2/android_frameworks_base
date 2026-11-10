@@ -28,6 +28,7 @@ import android.content.IntentFilter;
 import android.database.ContentObserver;
 import android.media.AudioAttributes;
 import android.media.AudioManager;
+import android.media.CallVolumeSliderRange;
 import android.media.Ringtone;
 import android.media.RingtoneManager;
 import android.media.audiopolicy.AudioProductStrategy;
@@ -115,6 +116,8 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
     @UnsupportedAppUsage
     private final int mStreamType;
     private final int mMaxStreamVolume;
+    // Slider values may be rescaled; saved/pending volumes stay in SDK units.
+    private CallVolumeSliderRange mCallVolumeRange;
     private boolean mAffectedByRingerMode;
     private boolean mNotificationOrRing;
     private final Receiver mReceiver = new Receiver();
@@ -288,10 +291,17 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
     }
 
     protected void updateSeekBar() {
+        if (mStreamType == AudioManager.STREAM_VOICE_CALL) {
+            mCallVolumeRange = CallVolumeSliderRange.forStream(mAudioManager, mStreamType);
+            mSeekBar.setOnSeekBarChangeListener(null);
+            mSeekBar.setMax(mCallVolumeRange.displayMax);
+            mSeekBar.setMin(mCallVolumeRange.displayMin);
+            mSeekBar.setOnSeekBarChangeListener(this);
+        }
         final boolean zenMuted = isZenMuted();
         mSeekBar.setEnabled(!zenMuted);
         if (zenMuted) {
-            mSeekBar.setProgress(mLastAudibleStreamVolume, true);
+            mSeekBar.setProgress(toSliderProgress(mLastAudibleStreamVolume), true);
         } else if (mNotificationOrRing && mRingerMode == AudioManager.RINGER_MODE_VIBRATE) {
             // For ringer-mode affected streams, show volume as zero when ringermode is vibrate
             if (mStreamType == AudioManager.STREAM_RING
@@ -301,7 +311,8 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
         } else if (mMuted) {
             mSeekBar.setProgress(0, true);
         } else {
-            mSeekBar.setProgress(mLastProgress > -1 ? mLastProgress : mOriginalStreamVolume, true);
+            mSeekBar.setProgress(toSliderProgress(
+                    mLastProgress > -1 ? mLastProgress : mOriginalStreamVolume), true);
         }
     }
 
@@ -471,6 +482,17 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
     }
 
     public void onProgressChanged(SeekBar seekBar, int progress, boolean fromTouch) {
+        if (fromTouch && mStreamType == AudioManager.STREAM_VOICE_CALL) {
+            final CallVolumeSliderRange current = CallVolumeSliderRange.forStream(
+                    mAudioManager, mStreamType);
+            if (!current.sameBounds(mCallVolumeRange)) {
+                // A route changed after the slider was drawn. Refresh instead
+                // of sending a position interpreted in the previous range.
+                updateSlider();
+                return;
+            }
+        }
+        progress = toStreamProgress(progress);
         if (fromTouch) {
             postSetVolume(progress);
         }
@@ -479,6 +501,15 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
         }
     }
 
+    private int toSliderProgress(int volume) {
+        return mCallVolumeRange == null ? volume : mCallVolumeRange.toDisplay(volume);
+    }
+
+    private int toStreamProgress(int progress) {
+        return mCallVolumeRange == null ? progress : mCallVolumeRange.toFramework(progress);
+    }
+
+    // Accept SDK units, including explicit mute requests from muteVolume().
     private void postSetVolume(int progress) {
         if (mHandler == null) return;
         // Do the volume changing separately to give responsive UI
@@ -523,7 +554,7 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
 
     public void changeVolumeBy(int amount) {
         mSeekBar.incrementProgressBy(amount);
-        postSetVolume(mSeekBar.getProgress());
+        postSetVolume(toStreamProgress(mSeekBar.getProgress()));
         postStartSample();
         mVolumeBeforeMute = -1;
     }
@@ -531,7 +562,7 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
     public void muteVolume() {
         if (mVolumeBeforeMute != -1) {
             mSeekBar.setProgress(mVolumeBeforeMute, true);
-            postSetVolume(mVolumeBeforeMute);
+            postSetVolume(toStreamProgress(mVolumeBeforeMute));
             postStartSample();
             mVolumeBeforeMute = -1;
         } else {
@@ -629,7 +660,9 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
             if (AudioManager.VOLUME_CHANGED_ACTION.equals(action)) {
                 int streamType = intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1);
                 int streamValue = intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_VALUE, -1);
-                if (mDeviceHasProductStrategies && !isDelay()) {
+                if (mStreamType == AudioManager.STREAM_VOICE_CALL && streamType == mStreamType) {
+                    updateSlider();
+                } else if (mDeviceHasProductStrategies && !isDelay()) {
                     updateVolumeSlider(streamType, streamValue);
                 }
             } else if (AudioManager.INTERNAL_RINGER_MODE_CHANGED_ACTION.equals(action)) {
@@ -642,7 +675,9 @@ public class SeekBarVolumizer implements OnSeekBarChangeListener, Handler.Callba
             } else if (AudioManager.STREAM_DEVICES_CHANGED_ACTION.equals(action)) {
                 int streamType = intent.getIntExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, -1);
 
-                if (mDeviceHasProductStrategies) {
+                if (mStreamType == AudioManager.STREAM_VOICE_CALL && streamType == mStreamType) {
+                    updateSlider();
+                } else if (mDeviceHasProductStrategies) {
                     if (isDelay()) {
                         // not the right time to update the sliders, try again later
                         postUpdateSliderMaybeLater();
