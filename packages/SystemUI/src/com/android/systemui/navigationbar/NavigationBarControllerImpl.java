@@ -24,16 +24,20 @@ import static com.android.wm.shell.Flags.enableTaskbarOnPhones;
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.database.ContentObserver;
 import android.hardware.devicestate.DeviceStateManager;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.RemoteException;
+import android.os.SystemProperties;
 import android.os.Trace;
+import android.os.UserHandle;
 import android.util.Log;
 import android.util.SparseArray;
 import android.util.SparseBooleanArray;
 import android.view.Display;
-import android.view.IWindowManager;
 import android.view.View;
 import android.view.WindowManagerGlobal;
 
@@ -53,6 +57,7 @@ import com.android.systemui.navigationbar.views.NavigationBar;
 import com.android.systemui.navigationbar.views.NavigationBarView;
 import com.android.systemui.recents.OverviewProxyService;
 import com.android.systemui.settings.DisplayTracker;
+import com.android.systemui.settings.UserTracker;
 import com.android.systemui.shared.statusbar.phone.BarTransitions.TransitionMode;
 import com.android.systemui.shared.system.TaskStackChangeListeners;
 import com.android.systemui.statusbar.CommandQueue;
@@ -71,6 +76,8 @@ import java.util.Optional;
 import java.util.concurrent.Executor;
 
 import javax.inject.Inject;
+
+import lineageos.providers.LineageSettings;
 
 @SysUISingleton
 public class NavigationBarControllerImpl implements
@@ -104,8 +111,9 @@ public class NavigationBarControllerImpl implements
     @VisibleForTesting
     SparseArray<NavigationBar> mNavigationBars = new SparseArray<>();
 
-    /** Local cache for {@link IWindowManager#hasNavigationBar(int)}. */
-    private SparseBooleanArray mHasNavBar = new SparseBooleanArray();
+    /** Native navigation-bar capability; FORCE_SHOW_NAVBAR is evaluated separately. */
+    private final SparseBooleanArray mHasNavBar = new SparseBooleanArray();
+    private final ContentObserver mForceShowNavbarObserver;
 
     // Tracks config changes that will actually recreate the nav bar
     private final InterestingConfigChanges mConfigChanges = new InterestingConfigChanges(
@@ -131,7 +139,8 @@ public class NavigationBarControllerImpl implements
             Optional<BackAnimation> backAnimation,
             SecureSettings secureSettings,
             DisplayTracker displayTracker,
-            DeviceStateManager deviceStateManager) {
+            DeviceStateManager deviceStateManager,
+            UserTracker userTracker) {
         mContext = context;
         mExecutor = mainExecutor;
         mNavigationBarComponentFactory = navigationBarComponentFactory;
@@ -151,6 +160,21 @@ public class NavigationBarControllerImpl implements
                 taskStackChangeListeners);
         mIsLargeScreen = isLargeScreen(mContext);
         mIsPhone = determineIfPhone(mContext, deviceStateManager);
+        mForceShowNavbarObserver = new ContentObserver(new Handler(Looper.getMainLooper())) {
+            @Override
+            public void onChange(boolean selfChange) {
+                onForceShowNavbarChanged();
+            }
+        };
+        mContext.getContentResolver().registerContentObserver(
+                LineageSettings.System.getUriFor(LineageSettings.System.FORCE_SHOW_NAVBAR),
+                false, mForceShowNavbarObserver, UserHandle.USER_ALL);
+        userTracker.addCallback(new UserTracker.Callback() {
+            @Override
+            public void onUserChanged(int newUser, Context userContext) {
+                onForceShowNavbarChanged();
+            }
+        }, mainExecutor);
         dumpManager.registerDumpable(this);
     }
 
@@ -214,20 +238,42 @@ public class NavigationBarControllerImpl implements
     }
 
     private boolean shouldCreateNavBarAndTaskBar(int displayId) {
-        if (mHasNavBar.indexOfKey(displayId) > -1) {
-            return mHasNavBar.get(displayId);
-        }
-
-        final IWindowManager wms = WindowManagerGlobal.getWindowManagerService();
-
-        try {
-            boolean hasNavigationBar = wms.hasNavigationBar(displayId);
+        final boolean isDefaultDisplay = displayId == mDisplayTracker.getDefaultDisplayId();
+        if (mHasNavBar.indexOfKey(displayId) < 0) {
+            final boolean hasNavigationBar;
+            if (isDefaultDisplay) {
+                // Match DisplayPolicy's native default-display decision. The WMS answer
+                // already includes FORCE_SHOW_NAVBAR, so it cannot recover this capability
+                // when SystemUI starts with the switch on, or its observer runs first.
+                final String override = SystemProperties.get("qemu.hw.mainkeys");
+                hasNavigationBar = "0".equals(override) || (!"1".equals(override)
+                        && mContext.getResources().getBoolean(R.bool.config_showNavigationBar));
+            } else {
+                try {
+                    hasNavigationBar = WindowManagerGlobal.getWindowManagerService()
+                            .hasNavigationBar(displayId);
+                } catch (RemoteException e) {
+                    Log.w(TAG, "Cannot get WindowManager.");
+                    return false;
+                }
+            }
             mHasNavBar.put(displayId, hasNavigationBar);
-            return hasNavigationBar;
-        } catch (RemoteException e) {
-            // Cannot get wms, just return false with warning message.
-            Log.w(TAG, "Cannot get WindowManager.");
-            return false;
+        }
+        return mHasNavBar.get(displayId) || (isDefaultDisplay && isForceShowNavbar());
+    }
+
+    private boolean isForceShowNavbar() {
+        return LineageSettings.System.getIntForUser(mContext.getContentResolver(),
+                LineageSettings.System.FORCE_SHOW_NAVBAR, 0, UserHandle.USER_CURRENT) == 1;
+    }
+
+    private void onForceShowNavbarChanged() {
+        final int displayId = mDisplayTracker.getDefaultDisplayId();
+        if (shouldCreateNavBarAndTaskBar(displayId)) {
+            updateNavbarForTaskbar();
+        } else {
+            mTaskbarDelegate.destroy();
+            removeNavigationBar(displayId);
         }
     }
 
@@ -485,6 +531,9 @@ public class NavigationBarControllerImpl implements
     public void dump(@NonNull PrintWriter pw, @NonNull String[] args) {
         pw.println("mIsLargeScreen=" + mIsLargeScreen);
         pw.println("mNavMode=" + mNavMode);
+        pw.println("mForceShowNavbar=" + isForceShowNavbar());
+        pw.println("mNativeHasNavBar=" + mHasNavBar);
+        pw.println("mTaskbarDelegateInitialized=" + mTaskbarDelegate.isInitialized());
         for (int i = 0; i < mNavigationBars.size(); i++) {
             if (i > 0) {
                 pw.println();
