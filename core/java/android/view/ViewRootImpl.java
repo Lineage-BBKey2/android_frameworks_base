@@ -9333,6 +9333,11 @@ public final class ViewRootImpl implements ViewParent,
             return false;
         }
 
+        // Space and Enter are checked for navigation before the typing-key path.
+        if (shouldKeepTouchModeForBlackBerryKey(event)) {
+            return false;
+        }
+
         // If the key can be used for keyboard navigation then leave touch mode
         // and select a focused view if needed (in ensureTouchMode).
         // When a new focused view is selected, we consume the navigation key because
@@ -9351,6 +9356,41 @@ public final class ViewRootImpl implements ViewParent,
         }
 
         return false;
+    }
+
+    private boolean shouldKeepTouchModeForBlackBerryKey(KeyEvent event) {
+        final int keyCode = event.getKeyCode();
+        final boolean isLetter = keyCode >= KeyEvent.KEYCODE_A && keyCode <= KeyEvent.KEYCODE_Z;
+        final boolean isCurrencyKey = keyCode == KeyEvent.KEYCODE_4;
+        final boolean isEnter = keyCode == KeyEvent.KEYCODE_ENTER;
+        if (!event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+                || (!isLetter && !isCurrencyKey && !isEnter
+                        && keyCode != KeyEvent.KEYCODE_0 && keyCode != KeyEvent.KEYCODE_SPACE)) {
+            return false;
+        }
+
+        final boolean modifiersAllowed = event.hasNoModifiers()
+                || event.hasModifiers(KeyEvent.META_SHIFT_ON)
+                || (!isEnter && (event.hasModifiers(KeyEvent.META_ALT_ON)
+                        || event.hasModifiers(KeyEvent.META_ALT_ON | KeyEvent.META_SHIFT_ON)));
+        if (!modifiersAllowed) {
+            return false;
+        }
+
+        // Replayed hardware keys can retain their scan code with a virtual device ID.
+        final boolean replayedPhysicalKey =
+                event.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD
+                        && event.getScanCode() > 0
+                        && (event.getFlags() & KeyEvent.FLAG_FROM_SYSTEM) != 0;
+        final InputDevice device = event.getDevice();
+        if (!replayedPhysicalKey && (device == null || device.isExternal()
+                || !"stmpe_keypad".equals(device.getName()))) {
+            return false;
+        }
+
+        // Preserve normal typing behavior when a text editor is focused.
+        final View focused = mView != null ? mView.findFocus() : null;
+        return focused == null || !focused.onCheckIsTextEditor();
     }
 
     /* drag/drop */
