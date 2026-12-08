@@ -286,14 +286,20 @@ public class AssistManager {
         if (mActivityManager.getLockTaskModeState() == ActivityManager.LOCK_TASK_MODE_LOCKED) {
             return;
         }
-        if (shouldOverrideAssist(args)) {
+        final boolean contextualSearch = args != null
+                && args.getInt(INVOCATION_TYPE_KEY) == AssistUtils.INVOCATION_TYPE_CONTEXTUAL_SEARCH;
+        if (contextualSearch || shouldOverrideAssist(args)) {
+            final int invocationType = contextualSearch ? INVOCATION_TYPE_HOME_BUTTON_LONG_PRESS
+                    : args.getInt(INVOCATION_TYPE_KEY);
+            if (contextualSearch && !shouldOverrideAssist(invocationType)) {
+                return;
+            }
             try {
                 if (mOverviewProxyService.getProxy() == null) {
                     Log.w(TAG, "No OverviewProxyService to invoke assistant override");
                     return;
                 }
-                mOverviewProxyService.getProxy().onAssistantOverrideInvoked(
-                        args.getInt(INVOCATION_TYPE_KEY));
+                mOverviewProxyService.getProxy().onAssistantOverrideInvoked(invocationType);
             } catch (RemoteException e) {
                 Log.w(TAG, "Unable to invoke assistant via OverviewProxyService override", e);
             }
