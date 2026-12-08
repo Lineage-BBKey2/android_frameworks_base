@@ -38,6 +38,7 @@ import static android.os.Build.VERSION_CODES.M;
 import static android.os.Build.VERSION_CODES.O;
 import static android.os.IInputConstants.INVALID_INPUT_DEVICE_ID;
 import static android.os.UserManager.isVisibleBackgroundUsersEnabled;
+import static android.provider.Settings.Secure.BUTTON_ACTION_CIRCLE_TO_SEARCH;
 import static android.provider.Settings.Secure.VOLUME_HUSH_OFF;
 import static android.view.Display.DEFAULT_DISPLAY;
 import static android.view.Display.INVALID_DISPLAY;
@@ -688,15 +689,16 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     boolean mPendingCapsLockToggle;
 
     // Tracks user-customisable behavior for certain key events
-    private Action mBackLongPressAction;
-    private Action mHomeLongPressAction;
-    private Action mHomeDoubleTapAction;
-    private Action mMenuPressAction;
-    private Action mMenuLongPressAction;
-    private Action mAssistPressAction;
-    private Action mAssistLongPressAction;
-    private Action mAppSwitchPressAction;
-    private Action mAppSwitchLongPressAction;
+    private int mBackLongPressAction;
+    private int mHomeLongPressAction;
+    private int mHardwareHomeLongPressAction;
+    private int mHomeDoubleTapAction;
+    private int mMenuPressAction;
+    private int mMenuLongPressAction;
+    private int mAssistPressAction;
+    private int mAssistLongPressAction;
+    private int mAppSwitchPressAction;
+    private int mAppSwitchLongPressAction;
     private Action mEdgeLongSwipeAction;
 
     // support for activating the lock screen while the screen is on
@@ -1062,32 +1064,24 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             resolver.registerContentObserver(LineageSettings.System.getUriFor(
                     LineageSettings.System.CLICK_PARTIAL_SCREENSHOT), false, this,
                     UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_BACK_LONG_PRESS_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_HOME_LONG_PRESS_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_HOME_DOUBLE_TAP_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_MENU_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_MENU_LONG_PRESS_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_ASSIST_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_ASSIST_LONG_PRESS_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_APP_SWITCH_ACTION), false, this,
-                    UserHandle.USER_ALL);
-            resolver.registerContentObserver(LineageSettings.System.getUriFor(
-                    LineageSettings.System.KEY_APP_SWITCH_LONG_PRESS_ACTION), false, this,
+            for (String setting : List.of(
+                    LineageSettings.System.KEY_BACK_LONG_PRESS_ACTION,
+                    LineageSettings.System.KEY_HOME_LONG_PRESS_ACTION,
+                    LineageSettings.System.KEY_HOME_DOUBLE_TAP_ACTION,
+                    LineageSettings.System.KEY_MENU_ACTION,
+                    LineageSettings.System.KEY_MENU_LONG_PRESS_ACTION,
+                    LineageSettings.System.KEY_ASSIST_ACTION,
+                    LineageSettings.System.KEY_ASSIST_LONG_PRESS_ACTION,
+                    LineageSettings.System.KEY_APP_SWITCH_ACTION,
+                    LineageSettings.System.KEY_APP_SWITCH_LONG_PRESS_ACTION)) {
+                resolver.registerContentObserver(LineageSettings.System.getUriFor(setting),
+                        false, this, UserHandle.USER_ALL);
+                resolver.registerContentObserver(Settings.Secure.getUriFor(
+                        Settings.Secure.BUTTON_ACTION_OVERRIDE_PREFIX + setting),
+                        false, this, UserHandle.USER_ALL);
+            }
+            resolver.registerContentObserver(Settings.Secure.getUriFor(
+                    Settings.Secure.HARDWARE_HOME_LONG_PRESS_ACTION), false, this,
                     UserHandle.USER_ALL);
             resolver.registerContentObserver(LineageSettings.System.getUriFor(
                     LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION), false, this,
@@ -1933,7 +1927,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
     }
 
     private boolean hasLongPressOnBackBehavior() {
-        return mBackLongPressAction != Action.NOTHING;
+        return mBackLongPressAction != Action.NOTHING.ordinal();
     }
 
     private boolean hasLongPressOnStemPrimaryBehavior() {
@@ -2228,13 +2222,18 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         im.injectInputEvent(upEvent, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC);
     }
 
-    private void performKeyAction(Action action, KeyEvent event) {
+    private void performKeyAction(int action, KeyEvent event) {
         // By default, pass INVOCATION_TYPE_UNKNOWN to launch assistant.
         performKeyAction(action, event, AssistUtils.INVOCATION_TYPE_UNKNOWN);
     }
 
-    private void performKeyAction(Action action, KeyEvent event, int assistInvocationType) {
-        switch (action) {
+    private void performKeyAction(int action, KeyEvent event, int assistInvocationType) {
+        if (action == BUTTON_ACTION_CIRCLE_TO_SEARCH) {
+            launchAssistAction(null, event.getDeviceId(), event.getEventTime(),
+                    AssistUtils.INVOCATION_TYPE_CONTEXTUAL_SEARCH);
+            return;
+        }
+        switch (Action.fromIntSafe(action)) {
             case NOTHING:
                 break;
             case MENU:
@@ -2307,6 +2306,9 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             final boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
             final boolean canceled = event.isCanceled();
             final boolean longPress = (event.getFlags() & KeyEvent.FLAG_LONG_PRESS) != 0;
+            final boolean softwareHome = event.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
+            final int longPressAction = softwareHome
+                    ? mHomeLongPressAction : mHardwareHomeLongPressAction;
 
             if (DEBUG_INPUT) {
                 Log.d(TAG, String.format("handleHomeButton in display#%d mHomePressed = %b",
@@ -2316,7 +2318,8 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             // If we have released the home key, and didn't do anything else
             // while it was pressed, then it is time to go home!
             if (!down) {
-                if (mDisplayId == DEFAULT_DISPLAY && mHomeDoubleTapAction != Action.APP_SWITCH) {
+                if (mDisplayId == DEFAULT_DISPLAY
+                        && mHomeDoubleTapAction != Action.APP_SWITCH.ordinal()) {
                     cancelPreloadRecentApps();
                 }
 
@@ -2341,7 +2344,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 }
 
                 // Delay handling home if a double-tap is possible.
-                if (mHomeDoubleTapAction != Action.NOTHING) {
+                if (mHomeDoubleTapAction != Action.NOTHING.ordinal()) {
                     mHandler.removeCallbacks(mHomeDoubleTapTimeoutRunnable); // just in case
                     mPendingHomeKeyEvent = event;
                     mHandler.postDelayed(mHomeDoubleTapTimeoutRunnable,
@@ -2385,22 +2388,19 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     performKeyAction(mHomeDoubleTapAction, event);
                     mHomeConsumed = true;
                 } else if (mDisplayId == DEFAULT_DISPLAY
-                        && (mHomeLongPressAction == Action.APP_SWITCH
-                            || mHomeDoubleTapAction == Action.APP_SWITCH)) {
+                        && (longPressAction == Action.APP_SWITCH.ordinal()
+                            || mHomeDoubleTapAction == Action.APP_SWITCH.ordinal())) {
                     preloadRecentApps();
                 }
             } else if (longPress) {
-                if (!keyguardOn && !mHomeConsumed &&
-                        mHomeLongPressAction != Action.NOTHING) {
-                    if (mHomeLongPressAction != Action.APP_SWITCH) {
+                if (!keyguardOn && !mHomeConsumed
+                        && longPressAction != Action.NOTHING.ordinal()) {
+                    if (longPressAction != Action.APP_SWITCH.ordinal()) {
                         cancelPreloadRecentApps();
                     }
                     mHomePressed = true;
                     performHapticFeedback(HapticFeedbackConstants.LONG_PRESS, "Home - Long Press");
-                    // If long press home will launch assistant,
-                    // it should pass this right invocation type.
-                    performKeyAction(mHomeLongPressAction, event,
-                            AssistUtils.INVOCATION_TYPE_HOME_BUTTON_LONG_PRESS);
+                    performKeyAction(longPressAction, event);
                     mHomeConsumed = true;
                 }
             }
@@ -3225,6 +3225,24 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         mSingleKeyGestureDetector.addRule(new BackKeyRule());
     }
 
+    private static Action defaultNavigationAction(Resources resources, int configId) {
+        final Action action = Action.fromIntSafe(resources.getInteger(configId));
+        return action.ordinal() <= Action.SLEEP.ordinal() ? action : Action.NOTHING;
+    }
+
+    private static int readButtonAction(ContentResolver resolver, String setting, Action def) {
+        return applyButtonActionOverride(resolver, setting,
+                Action.fromSettings(resolver, setting, def).ordinal());
+    }
+
+    private static int applyButtonActionOverride(ContentResolver resolver, String setting,
+            int legacyAction) {
+        final int override = Settings.Secure.getIntForUser(resolver,
+                Settings.Secure.BUTTON_ACTION_OVERRIDE_PREFIX + setting, legacyAction,
+                UserHandle.USER_CURRENT);
+        return override == BUTTON_ACTION_CIRCLE_TO_SEARCH ? override : legacyAction;
+    }
+
     private void updateKeyAssignments() {
         int activeHardwareKeys = mDeviceHardwareKeys;
 
@@ -3235,81 +3253,55 @@ public class PhoneWindowManager implements WindowManagerPolicy {
         final ContentResolver resolver = mContext.getContentResolver();
         final Resources res = mContext.getResources();
 
-        // Initialize all assignments to sane defaults.
-        mEdgeLongSwipeAction = Action.NOTHING;
-
-        mMenuPressAction = Action.MENU;
-
-        mMenuLongPressAction = Action.fromIntSafe(res.getInteger(
+        final Action defaultMenuLongPress = Action.fromIntSafe(res.getInteger(
                 org.lineageos.platform.internal.R.integer.config_longPressOnMenuBehavior));
-
-        if (mMenuLongPressAction == Action.NOTHING &&
-               (hasMenu && !hasAssist)) {
-            mMenuLongPressAction = Action.SEARCH;
-        }
-        mAssistPressAction = Action.SEARCH;
-        mAssistLongPressAction = Action.VOICE_SEARCH;
-        mAppSwitchPressAction = Action.APP_SWITCH;
-        mAppSwitchLongPressAction = Action.fromIntSafe(res.getInteger(
+        final Action defaultAppSwitchLongPress = Action.fromIntSafe(res.getInteger(
                 org.lineageos.platform.internal.R.integer.config_longPressOnAppSwitchBehavior));
-
-        mBackLongPressAction = Action.fromIntSafe(res.getInteger(
-                org.lineageos.platform.internal.R.integer.config_longPressOnBackBehavior));
-        if (mBackLongPressAction.ordinal() > Action.SLEEP.ordinal()) {
-            mBackLongPressAction = Action.NOTHING;
-        }
-
-        mBackLongPressAction = Action.fromSettings(resolver,
+        mBackLongPressAction = readButtonAction(resolver,
                 LineageSettings.System.KEY_BACK_LONG_PRESS_ACTION,
-                mBackLongPressAction);
-
-        mHomeLongPressAction = Action.fromIntSafe(res.getInteger(
-                org.lineageos.platform.internal.R.integer.config_longPressOnHomeBehavior));
-        if (mHomeLongPressAction.ordinal() > Action.SLEEP.ordinal()) {
-            mHomeLongPressAction = Action.NOTHING;
-        }
-
-        mHomeDoubleTapAction = Action.fromIntSafe(res.getInteger(
-                org.lineageos.platform.internal.R.integer.config_doubleTapOnHomeBehavior));
-        if (mHomeDoubleTapAction.ordinal() > Action.SLEEP.ordinal()) {
-            mHomeDoubleTapAction = Action.NOTHING;
-        }
-
-        mHomeLongPressAction = Action.fromSettings(resolver,
-                LineageSettings.System.KEY_HOME_LONG_PRESS_ACTION,
-                mHomeLongPressAction);
-        mHomeDoubleTapAction = Action.fromSettings(resolver,
+                defaultNavigationAction(res,
+                        org.lineageos.platform.internal.R.integer.config_longPressOnBackBehavior));
+        final Action defaultHomeLongPress = defaultNavigationAction(res,
+                org.lineageos.platform.internal.R.integer.config_longPressOnHomeBehavior);
+        final int legacyHomeLongPress = Action.fromSettings(resolver,
+                LineageSettings.System.KEY_HOME_LONG_PRESS_ACTION, defaultHomeLongPress).ordinal();
+        mHomeLongPressAction = applyButtonActionOverride(resolver,
+                LineageSettings.System.KEY_HOME_LONG_PRESS_ACTION, legacyHomeLongPress);
+        final int hardwareHomeAction = Settings.Secure.getIntForUser(resolver,
+                Settings.Secure.HARDWARE_HOME_LONG_PRESS_ACTION, legacyHomeLongPress,
+                UserHandle.USER_CURRENT);
+        mHardwareHomeLongPressAction = hardwareHomeAction >= BUTTON_ACTION_CIRCLE_TO_SEARCH
+                && hardwareHomeAction < Action.values().length
+                ? hardwareHomeAction : legacyHomeLongPress;
+        mHomeDoubleTapAction = readButtonAction(resolver,
                 LineageSettings.System.KEY_HOME_DOUBLE_TAP_ACTION,
-                mHomeDoubleTapAction);
+                defaultNavigationAction(res,
+                        org.lineageos.platform.internal.R.integer.config_doubleTapOnHomeBehavior));
 
-        if (hasMenu) {
-            mMenuPressAction = Action.fromSettings(resolver,
-                    LineageSettings.System.KEY_MENU_ACTION,
-                    mMenuPressAction);
-            mMenuLongPressAction = Action.fromSettings(resolver,
-                    LineageSettings.System.KEY_MENU_LONG_PRESS_ACTION,
-                    mMenuLongPressAction);
-        }
-        if (hasAssist) {
-            mAssistPressAction = Action.fromSettings(resolver,
-                    LineageSettings.System.KEY_ASSIST_ACTION,
-                    mAssistPressAction);
-            mAssistLongPressAction = Action.fromSettings(resolver,
-                    LineageSettings.System.KEY_ASSIST_LONG_PRESS_ACTION,
-                    mAssistLongPressAction);
-        }
-        if (hasAppSwitch) {
-            mAppSwitchPressAction = Action.fromSettings(resolver,
-                    LineageSettings.System.KEY_APP_SWITCH_ACTION,
-                    mAppSwitchPressAction);
-        }
-        mAppSwitchLongPressAction = Action.fromSettings(resolver,
-                LineageSettings.System.KEY_APP_SWITCH_LONG_PRESS_ACTION,
-                mAppSwitchLongPressAction);
-
+        mMenuPressAction = hasMenu
+                ? readButtonAction(resolver, LineageSettings.System.KEY_MENU_ACTION, Action.MENU)
+                : Action.MENU.ordinal();
+        final Action menuLongPress = defaultMenuLongPress == Action.NOTHING && hasMenu && !hasAssist
+                ? Action.SEARCH : defaultMenuLongPress;
+        mMenuLongPressAction = hasMenu
+                ? readButtonAction(resolver, LineageSettings.System.KEY_MENU_LONG_PRESS_ACTION,
+                        menuLongPress)
+                : menuLongPress.ordinal();
+        mAssistPressAction = hasAssist
+                ? readButtonAction(resolver, LineageSettings.System.KEY_ASSIST_ACTION, Action.SEARCH)
+                : Action.SEARCH.ordinal();
+        mAssistLongPressAction = hasAssist
+                ? readButtonAction(resolver, LineageSettings.System.KEY_ASSIST_LONG_PRESS_ACTION,
+                        Action.VOICE_SEARCH)
+                : Action.VOICE_SEARCH.ordinal();
+        mAppSwitchPressAction = hasAppSwitch
+                ? readButtonAction(resolver, LineageSettings.System.KEY_APP_SWITCH_ACTION,
+                        Action.APP_SWITCH)
+                : Action.APP_SWITCH.ordinal();
+        mAppSwitchLongPressAction = readButtonAction(resolver,
+                LineageSettings.System.KEY_APP_SWITCH_LONG_PRESS_ACTION, defaultAppSwitchLongPress);
         mEdgeLongSwipeAction = Action.fromSettings(resolver,
-                LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION,
-                mEdgeLongSwipeAction);
+                LineageSettings.System.KEY_EDGE_LONG_SWIPE_ACTION, Action.NOTHING);
 
         mShortPressOnWindowBehavior = SHORT_PRESS_WINDOW_NOTHING;
         if (mPackageManager.hasSystemFeature(FEATURE_PICTURE_IN_PICTURE)) {
@@ -3978,15 +3970,15 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 }
 
                 if (down) {
-                    if (mMenuPressAction == Action.APP_SWITCH
-                            || mMenuLongPressAction == Action.APP_SWITCH) {
+                    if (mMenuPressAction == Action.APP_SWITCH.ordinal()
+                            || mMenuLongPressAction == Action.APP_SWITCH.ordinal()) {
                         preloadRecentApps();
                     }
                     if (repeatCount == 0) {
                         mMenuPressed = true;
                     } else if (longPress) {
-                        if (!keyguardOn && mMenuLongPressAction != Action.NOTHING) {
-                            if (mMenuLongPressAction != Action.APP_SWITCH) {
+                        if (!keyguardOn && mMenuLongPressAction != Action.NOTHING.ordinal()) {
+                            if (mMenuLongPressAction != Action.APP_SWITCH.ordinal()) {
                                 cancelPreloadRecentApps();
                             }
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
@@ -3999,7 +3991,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 }
 
                 if (!down && mMenuPressed) {
-                    if (mMenuPressAction != Action.APP_SWITCH) {
+                    if (mMenuPressAction != Action.APP_SWITCH.ordinal()) {
                         cancelPreloadRecentApps();
                     }
                     mMenuPressed = false;
@@ -4019,15 +4011,16 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             case KeyEvent.KEYCODE_APP_SWITCH:
                 if (!keyguardOn) {
                     if (down) {
-                        if (mAppSwitchPressAction == Action.APP_SWITCH
-                                || mAppSwitchLongPressAction == Action.APP_SWITCH) {
+                        if (mAppSwitchPressAction == Action.APP_SWITCH.ordinal()
+                                || mAppSwitchLongPressAction == Action.APP_SWITCH.ordinal()) {
                             preloadRecentApps();
                         }
                         if (repeatCount == 0) {
                             mAppSwitchLongPressed = false;
                         } else if (longPress) {
-                            if (!keyguardOn && mAppSwitchLongPressAction != Action.NOTHING) {
-                                if (mAppSwitchLongPressAction != Action.APP_SWITCH) {
+                            if (!keyguardOn
+                                    && mAppSwitchLongPressAction != Action.NOTHING.ordinal()) {
+                                if (mAppSwitchLongPressAction != Action.APP_SWITCH.ordinal()) {
                                     cancelPreloadRecentApps();
                                 }
                                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
@@ -4040,7 +4033,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                         if (mAppSwitchLongPressed) {
                             mAppSwitchLongPressed = false;
                         } else {
-                            if (mAppSwitchPressAction != Action.APP_SWITCH) {
+                            if (mAppSwitchPressAction != Action.APP_SWITCH.ordinal()) {
                                 cancelPreloadRecentApps();
                             }
                             if (!canceled) {
@@ -4274,15 +4267,15 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     break;
                 }
                 if (down) {
-                    if (mAssistPressAction == Action.APP_SWITCH
-                            || mAssistLongPressAction == Action.APP_SWITCH) {
+                    if (mAssistPressAction == Action.APP_SWITCH.ordinal()
+                            || mAssistLongPressAction == Action.APP_SWITCH.ordinal()) {
                         preloadRecentApps();
                     }
                     if (repeatCount == 0) {
                         mAssistPressed = true;
                     } else if (longPress) {
-                        if (mAssistLongPressAction != Action.NOTHING) {
-                            if (mAssistLongPressAction != Action.APP_SWITCH) {
+                        if (mAssistLongPressAction != Action.NOTHING.ordinal()) {
+                            if (mAssistLongPressAction != Action.APP_SWITCH.ordinal()) {
                                 cancelPreloadRecentApps();
                             }
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS,
@@ -4294,7 +4287,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                     }
                 } else {
                     if (mAssistPressed) {
-                        if (mAssistPressAction != Action.APP_SWITCH) {
+                        if (mAssistPressAction != Action.APP_SWITCH.ordinal()) {
                             cancelPreloadRecentApps();
                         }
                         mAssistPressed = false;
@@ -5948,7 +5941,7 @@ public class PhoneWindowManager implements WindowManagerPolicy {
 
                 if (mLongSwipeDown && isLongSwipe && !down) {
                     // Trigger long swipe action
-                    performKeyAction(mEdgeLongSwipeAction, event);
+                    performKeyAction(mEdgeLongSwipeAction.ordinal(), event);
                     // Reset long swipe state
                     mLongSwipeDown = false;
                     // Don't pass back press to app

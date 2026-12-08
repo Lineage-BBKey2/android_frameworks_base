@@ -11501,6 +11501,20 @@ public final class Settings {
                 "assist_long_press_home_enabled";
 
         /**
+         * Per-user long-press action for physical Home. Nonnegative values use the
+         * LineageOS hardware key action IDs. An unset value inherits the old Home action.
+         * @hide
+         */
+        public static final String HARDWARE_HOME_LONG_PRESS_ACTION =
+                "key_hardware_home_long_press_action";
+
+        /** Per-action override key prefix for the LineageOS Buttons screen. @hide */
+        public static final String BUTTON_ACTION_OVERRIDE_PREFIX = "button_action_override_";
+
+        /** Value for the explicit Circle to Search button action. @hide */
+        public static final int BUTTON_ACTION_CIRCLE_TO_SEARCH = -1;
+
+        /**
          * Whether all entrypoints (e.g. long-press home, long-press nav handle)
          * can trigger contextual search.
          *
