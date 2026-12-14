@@ -9388,9 +9388,10 @@ public final class ViewRootImpl implements ViewParent,
             return false;
         }
 
-        // Preserve normal typing behavior when a text editor is focused.
+        // A touch-focusable editor can handle typing keys and Enter in touch mode.
         final View focused = mView != null ? mView.findFocus() : null;
-        return focused == null || !focused.onCheckIsTextEditor();
+        return focused == null || !focused.onCheckIsTextEditor()
+                || focused.isFocusableInTouchMode();
     }
 
     /* drag/drop */
