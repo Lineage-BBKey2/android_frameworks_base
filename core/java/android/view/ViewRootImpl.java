@@ -8366,7 +8366,7 @@ public final class ViewRootImpl implements ViewParent,
                         // Consume the built-in keyboard touchpad event without generating
                         // scrolling. InputDispatcher has already reported the touch to
                         // PowerManagerService for keyboard/button backlight handling.
-                        mTouchKeypad.cancel(event);
+                        mTouchKeypad.cancel();
                     }
                     return FINISH_HANDLED;
                 } else if ((source & InputDevice.SOURCE_TOUCH_NAVIGATION)
@@ -8396,7 +8396,7 @@ public final class ViewRootImpl implements ViewParent,
                     } else if ((source & InputDevice.SOURCE_TOUCHPAD)
                             == InputDevice.SOURCE_TOUCHPAD
                             && event.getDeviceId() == View.getTouchKeypadDeviceId()) {
-                        mTouchKeypad.cancel(event);
+                        mTouchKeypad.cancel();
                     } else if ((source & InputDevice.SOURCE_TOUCH_NAVIGATION)
                             == InputDevice.SOURCE_TOUCH_NAVIGATION) {
                         // Touch navigation events cannot be cancelled since they are dispatched
@@ -8411,12 +8411,14 @@ public final class ViewRootImpl implements ViewParent,
         protected void onWindowFocusChanged(boolean hasWindowFocus) {
             if (!hasWindowFocus) {
                 mJoystick.cancel();
+                mTouchKeypad.cancel();
             }
         }
 
         @Override
         protected void onDetachedFromWindow() {
             mJoystick.cancel();
+            mTouchKeypad.cancel();
         }
     }
 
@@ -9039,7 +9041,9 @@ public final class ViewRootImpl implements ViewParent,
         private static final float FLING_FRICTION = 0.0198f;
         private static final float FLING_MIN_VELOCITY = 50.0f;
         private static final float TOUCH_SLOP = 8.0f;
+        private static final long TYPING_SUPPRESSION_MS = 150;
 
+        private long mSuppressScrollUntil;
         private VelocityTracker mVelocityTracker;
         private float mStartX;
         private float mStartY;
@@ -9064,9 +9068,44 @@ public final class ViewRootImpl implements ViewParent,
             mChoreographer = Choreographer.getInstance();
         }
 
+        void onKeyEvent(KeyEvent event) {
+            if (event.getAction() != KeyEvent.ACTION_DOWN || event.isCanceled()
+                    || event.getScanCode() <= 0
+                    || !event.isFromSource(InputDevice.SOURCE_KEYBOARD)) {
+                return;
+            }
+
+            final int keyCode = event.getKeyCode();
+            final boolean isLetter = keyCode >= KeyEvent.KEYCODE_A
+                    && keyCode <= KeyEvent.KEYCODE_Z;
+            final boolean isDigit = keyCode >= KeyEvent.KEYCODE_0
+                    && keyCode <= KeyEvent.KEYCODE_9;
+            if (!isLetter && !isDigit && keyCode != KeyEvent.KEYCODE_SPACE
+                    && keyCode != KeyEvent.KEYCODE_DEL && keyCode != KeyEvent.KEYCODE_ENTER) {
+                return;
+            }
+
+            final InputDevice device = event.getDevice();
+            if (device == null || device.isExternal() || !"stmpe_keypad".equals(device.getName())) {
+                return;
+            }
+
+            mSuppressScrollUntil = Math.max(mSuppressScrollUntil,
+                    event.getEventTime() + TYPING_SUPPRESSION_MS);
+            cancel();
+        }
+
+        boolean isScrollSuppressed(long eventTime) {
+            return eventTime < mSuppressScrollUntil;
+        }
+
         public void process(MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    if (isScrollSuppressed(event.getEventTime())) {
+                        cancel();
+                        break;
+                    }
                     // Save residual fling velocity before cancelling
                     if (mFlinging) {
                         mScroller.computeScrollOffset();
@@ -9104,9 +9143,11 @@ public final class ViewRootImpl implements ViewParent,
                     mAxisLocked = false;
                     break;
                 case MotionEvent.ACTION_MOVE:
-                    if (mVelocityTracker != null) {
-                        mVelocityTracker.addMovement(event);
+                    // Start scrolling only from a DOWN accepted by the fallback handler.
+                    if (mVelocityTracker == null) {
+                        break;
                     }
+                    mVelocityTracker.addMovement(event);
                     float dx = event.getX() - mLastX;
                     float dy = event.getY() - mLastY;
                     mLastX = event.getX();
@@ -9165,12 +9206,12 @@ public final class ViewRootImpl implements ViewParent,
                     }
                     break;
                 case MotionEvent.ACTION_CANCEL:
-                    cancel(event);
+                    cancel();
                     break;
             }
         }
 
-        public void cancel(MotionEvent event) {
+        public void cancel() {
             cancelFling();
             if (mVelocityTracker != null) {
                 mVelocityTracker.recycle();
@@ -9193,7 +9234,7 @@ public final class ViewRootImpl implements ViewParent,
                     time, time, MotionEvent.ACTION_SCROLL,
                     1, pp, pc, 0, 0, 1.0f, 1.0f,
                     0, 0, InputDevice.SOURCE_MOUSE, 0);
-            enqueueInputEvent(scrollEvent);
+            enqueueInputEvent(scrollEvent, null, QueuedInputEvent.FLAG_TOUCH_KEYPAD_SCROLL, false);
         }
 
         private void startFling(float vx, float vy) {
@@ -10488,6 +10529,7 @@ public final class ViewRootImpl implements ViewParent,
         public static final int FLAG_UNHANDLED = 1 << 5;
         public static final int FLAG_MODIFIED_FOR_COMPATIBILITY = 1 << 6;
         public static final int FLAG_PRE_IME_ONLY = 1 << 7;
+        public static final int FLAG_TOUCH_KEYPAD_SCROLL = 1 << 8;
 
         public QueuedInputEvent mNext;
 
@@ -10529,6 +10571,8 @@ public final class ViewRootImpl implements ViewParent,
             hasPrevious = flagToString("RESYNTHESIZED", FLAG_RESYNTHESIZED, hasPrevious, sb);
             hasPrevious = flagToString("UNHANDLED", FLAG_UNHANDLED, hasPrevious, sb);
             hasPrevious = flagToString("FLAG_PRE_IME_ONLY", FLAG_PRE_IME_ONLY, hasPrevious, sb);
+            hasPrevious = flagToString("TOUCH_KEYPAD_SCROLL", FLAG_TOUCH_KEYPAD_SCROLL,
+                    hasPrevious, sb);
             if (!hasPrevious) {
                 sb.append("0");
             }
@@ -10701,6 +10745,18 @@ public final class ViewRootImpl implements ViewParent,
 
             if (stage != null) {
                 handleWindowFocusChanged();
+                if (mSyntheticInputStage instanceof SyntheticInputStage syntheticInputStage) {
+                    final SyntheticTouchKeypadHandler touchKeypad =
+                            syntheticInputStage.mTouchKeypad;
+                    if (q.mEvent instanceof KeyEvent keyEvent) {
+                        // Observe key presses even when the IME handles them.
+                        touchKeypad.onKeyEvent(keyEvent);
+                    } else if ((q.mFlags & QueuedInputEvent.FLAG_TOUCH_KEYPAD_SCROLL) != 0
+                            && touchKeypad.isScrollSuppressed(q.mEvent.getEventTime())) {
+                        finishInputEvent(q);
+                        return;
+                    }
+                }
                 stage.deliver(q);
             } else {
                 finishInputEvent(q);
