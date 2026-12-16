@@ -261,6 +261,9 @@ public class SystemSensorManager extends SensorManager {
             Log.e(TAG, "maxBatchReportLatencyUs and delayUs should be non-negative");
             return false;
         }
+        if (Key2CollectionlibSensorGuard.shouldBlock(mContext, listener, sensor, delayUs)) {
+            return false;
+        }
         if (mSensorListeners.size() >= MAX_LISTENER_COUNT) {
             throw new IllegalStateException("register failed, "
                 + "the sensor listeners size has exceeded the maximum limit "
@@ -275,11 +278,8 @@ public class SystemSensorManager extends SensorManager {
             SensorEventQueue queue = mSensorListeners.get(listener);
             if (queue == null) {
                 Looper looper = (handler != null) ? handler.getLooper() : mMainLooper;
-                final String fullClassName =
-                        listener.getClass().getEnclosingClass() != null
-                            ? listener.getClass().getEnclosingClass().getName()
-                            : listener.getClass().getName();
-                queue = new SensorEventQueue(listener, looper, this, fullClassName);
+                queue = new SensorEventQueue(listener, looper, this,
+                        Key2CollectionlibSensorGuard.getListenerName(listener));
                 if (!queue.addSensor(sensor, delayUs, maxBatchReportLatencyUs)) {
                     queue.dispose();
                     return false;
