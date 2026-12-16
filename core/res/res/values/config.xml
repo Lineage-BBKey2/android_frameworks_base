@@ -2686,6 +2686,9 @@
          autodetected from the Configuration. -->
     <bool name="config_showNavigationBar">false</bool>
 
+    <!-- Whether this product offers the opt-in Google Play services sensor guard. -->
+    <bool name="config_enableKey2CollectionlibSensorGuard">false</bool>
+
     <!-- Whether action menu items should be displayed in ALLCAPS or not.
          Defaults to true. If this is not appropriate for specific locales
          it should be disabled in that locale's resources. -->
