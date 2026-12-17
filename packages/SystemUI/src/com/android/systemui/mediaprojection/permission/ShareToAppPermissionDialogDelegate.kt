@@ -27,7 +27,7 @@ import java.util.function.Consumer
  * Dialog to select screen recording options for sharing the screen to another app on the same
  * device.
  */
-class ShareToAppPermissionDialogDelegate(
+class ShareToAppPermissionDialogDelegate @JvmOverloads constructor(
     context: Context,
     mediaProjectionConfig: MediaProjectionConfig?,
     private val onStartRecordingClicked:
@@ -37,6 +37,7 @@ class ShareToAppPermissionDialogDelegate(
     forceShowPartialScreenshare: Boolean,
     hostUid: Int,
     mediaProjectionMetricsLogger: MediaProjectionMetricsLogger,
+    preferEntireScreen: Boolean = false,
 ) :
     BaseMediaProjectionPermissionDialogDelegate<AlertDialog>(
         createOptionList(
@@ -44,6 +45,7 @@ class ShareToAppPermissionDialogDelegate(
             appName,
             mediaProjectionConfig,
             overrideDisableSingleAppOption = forceShowPartialScreenshare,
+            preferEntireScreen = preferEntireScreen,
         ),
         appName,
         hostUid,
@@ -72,6 +74,7 @@ class ShareToAppPermissionDialogDelegate(
             appName: String,
             mediaProjectionConfig: MediaProjectionConfig?,
             overrideDisableSingleAppOption: Boolean,
+            preferEntireScreen: Boolean,
         ): List<ScreenShareOption> {
             val singleAppDisabledText =
                 MediaProjectionPermissionUtils.getSingleAppDisabledText(
@@ -108,8 +111,9 @@ class ShareToAppPermissionDialogDelegate(
                                 .media_projection_entry_app_permission_dialog_continue_entire_screen,
                     )
                 )
-            return if (singleAppDisabledText != null) {
-                // Make sure "Entire screen" is the first option when "Single App" is disabled.
+            return if (singleAppDisabledText != null || preferEntireScreen) {
+                // The first option is selected by default. This preference does not disable
+                // single-app capture; its availability is still determined by the config.
                 options.reversed()
             } else {
                 options

@@ -198,8 +198,11 @@ public class MediaProjectionPermissionActivity extends Activity {
         // Using application context for the dialog, instead of the activity context, so we get
         // the correct screen width when in split screen.
         Context dialogContext = getApplicationContext();
+        final boolean preferEntireScreen = "com.blackberry.jot".equals(mPackageName)
+                && aInfo.targetSdkVersion == 28;
         BaseMediaProjectionPermissionDialogDelegate<AlertDialog> delegate =
-                createPermissionDialogDelegate(appName, hasCastingCapabilities, dialogContext);
+                createPermissionDialogDelegate(appName, hasCastingCapabilities, dialogContext,
+                        preferEntireScreen);
         mDialog =
                 new AlertDialogWithDelegate(
                         dialogContext, R.style.Theme_SystemUI_Dialog, delegate);
@@ -271,7 +274,8 @@ public class MediaProjectionPermissionActivity extends Activity {
     private BaseMediaProjectionPermissionDialogDelegate<AlertDialog> createPermissionDialogDelegate(
             String appName,
             boolean hasCastingCapabilities,
-            Context dialogContext) {
+            Context dialogContext,
+            boolean preferEntireScreen) {
         final boolean overrideDisableSingleAppOption =
                 CompatChanges.isChangeEnabled(
                         OVERRIDE_DISABLE_MEDIA_PROJECTION_SINGLE_APP_OPTION,
@@ -297,6 +301,9 @@ public class MediaProjectionPermissionActivity extends Activity {
                     mUid,
                     mMediaProjectionMetricsLogger);
         } else {
+            if (preferEntireScreen) {
+                Log.d(TAG, "Notable compatibility: defaulting to entire screen capture");
+            }
             return new ShareToAppPermissionDialogDelegate(
                     dialogContext,
                     mediaProjectionConfig,
@@ -305,7 +312,8 @@ public class MediaProjectionPermissionActivity extends Activity {
                     appName,
                     overrideDisableSingleAppOption,
                     mUid,
-                    mMediaProjectionMetricsLogger);
+                    mMediaProjectionMetricsLogger,
+                    preferEntireScreen);
         }
     }
 

@@ -145,6 +145,48 @@ public class BackgroundActivityStartController {
     private final ActivityTaskManagerService mService;
 
     private final ActivityTaskSupervisor mSupervisor;
+    // Accessed under the ATM/WM global lock; only SystemUI can arm this allowance.
+    private static final long NOTABLE_SCREENSHOT_BAL_WINDOW_MS = 5_000;
+    private int mNotableScreenshotUid = -1;
+    private long mNotableScreenshotDeadline;
+
+    void noteNotableScreenshotPublication(int uid) {
+        mNotableScreenshotUid = uid;
+        mNotableScreenshotDeadline = SystemClock.elapsedRealtime()
+                + NOTABLE_SCREENSHOT_BAL_WINDOW_MS;
+    }
+
+    private boolean consumeNotableScreenshotAllowance(BalState state) {
+        final Intent intent = state.mIntent;
+        if (state.mCallingUid != mNotableScreenshotUid
+                || SystemClock.elapsedRealtime() >= mNotableScreenshotDeadline
+                || state.mOriginatingPendingIntent != null || state.mIsCallForResult
+                || state.mCallingUid != state.mRealCallingUid
+                || state.mCallingPid != state.mRealCallingPid
+                || !"com.blackberry.jot".equals(state.mCallingPackage)
+                || state.mCallerApp == null
+                || state.mCallerApp.mUid != state.mCallingUid
+                || state.mCallerApp.getPid() != state.mCallingPid
+                || !"com.blackberry.jot".equals(state.mCallerApp.mInfo.packageName)
+                || state.mCallerApp.mInfo.targetSdkVersion != android.os.Build.VERSION_CODES.P
+                || state.mCallingUidProcState != ActivityManager.PROCESS_STATE_FOREGROUND_SERVICE
+                || UserHandle.getUserId(state.mCallingUid) != mService.getCurrentUserId()
+                || mService.mKeyguardController.isKeyguardLocked(android.view.Display.DEFAULT_DISPLAY)
+                || intent == null || intent.getFlags() != FLAG_ACTIVITY_NEW_TASK
+                || intent.getAction() != null || intent.getData() != null
+                || intent.getType() != null || intent.getCategories() != null
+                || intent.getExtras() != null || intent.getClipData() != null
+                || intent.getSelector() != null
+                || !new ComponentName("com.blackberry.jot", "com.blackberry.jot.MainActivity")
+                        .equals(intent.getComponent())) {
+            return false;
+        }
+        mNotableScreenshotUid = -1;
+        mNotableScreenshotDeadline = 0;
+        Slog.i(TAG, "Notable compatibility: allowing screenshot activity launch");
+        return true;
+    }
+
     @GuardedBy("mStrictModeBalCallbacks")
     private final SparseArray<ArrayMap<IBinder, IBackgroundActivityLaunchCallback>>
             mStrictModeBalCallbacks = new SparseArray<>();
@@ -1127,7 +1169,13 @@ public class BackgroundActivityStartController {
         }
 
         // Don't abort if the callerApp or other processes of that uid are allowed in any way.
-        return checkProcessAllowsBal(state.mCallerApp, state, BAL_CHECK_BACKGROUND);
+        final BalVerdict result = checkProcessAllowsBal(
+                state.mCallerApp, state, BAL_CHECK_BACKGROUND);
+        if (result.blocks() && consumeNotableScreenshotAllowance(state)) {
+            return new BalVerdict(BAL_ALLOW_ALLOWLISTED_COMPONENT, /*background*/ true,
+                    "Legacy Notable screenshot publication");
+        }
+        return result;
     }
 
     /**

@@ -356,6 +356,16 @@ public class TileService extends Service {
                     "startActivityAndCollapse: Starting activity from TileService using an Intent"
                             + " is not allowed.");
         }
+        // BlackBerry Notable targets P but its legacy screenshot tile omits NEW_TASK.
+        // Keep this workaround limited to Notable's own screenshot activity.
+        if ("com.blackberry.jot".equals(getPackageName())
+                && getApplicationInfo().targetSdkVersion == Build.VERSION_CODES.P
+                && new ComponentName("com.blackberry.jot",
+                        "com.blackberry.jot.quickaccess.ScreenshotActivity")
+                        .equals(intent.getComponent())
+                && (intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) == 0) {
+            intent = new Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
         startActivity(intent);
         try {
             mService.onStartActivity(mTileToken);
