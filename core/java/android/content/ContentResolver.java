@@ -40,6 +40,7 @@ import android.database.ContentObserver;
 import android.database.CrossProcessCursorWrapper;
 import android.database.Cursor;
 import android.database.IContentObserver;
+import android.database.MatrixCursor;
 import android.graphics.Bitmap;
 import android.graphics.ImageDecoder;
 import android.graphics.ImageDecoder.ImageInfo;
@@ -67,6 +68,7 @@ import android.system.Int64Ref;
 import android.text.TextUtils;
 import android.util.EventLog;
 import android.util.Log;
+import android.util.LruCache;
 import android.util.Size;
 import android.util.SparseArray;
 
@@ -1157,8 +1159,64 @@ public abstract class ContentResolver implements ContentInterface {
             @Nullable String[] projection, @Nullable String selection,
             @Nullable String[] selectionArgs, @Nullable String sortOrder,
             @Nullable CancellationSignal cancellationSignal) {
+        // Legacy BlackBerry Notable opens screenshots as soon as MediaStore notifies it.
+        // An item URI can expose an unpublished image; wait for the publish update instead.
+        final boolean notableScreenshotQuery = "com.blackberry.jot".equals(mPackageName)
+                && mTargetSdkVersion == Build.VERSION_CODES.P
+                && uri != null
+                && uri.toString().matches("content://media/external/images/media/[0-9]+")
+                && projection != null && projection.length == 2
+                && "_display_name".equals(projection[0])
+                && "_data".equals(projection[1])
+                && selection == null && selectionArgs == null && sortOrder == null;
+        if (notableScreenshotQuery) {
+            selection = "is_pending = ?";
+            selectionArgs = new String[] {"0"};
+        }
         Bundle queryArgs = createSqlQueryBundle(selection, selectionArgs, sortOrder);
-        return query(uri, projection, queryArgs, cancellationSignal);
+        Cursor cursor = query(uri, projection, queryArgs, cancellationSignal);
+        // The legacy service handles every observer notification as a new capture.
+        // Do not return a second published row for the same capture to that service.
+        if (notableScreenshotQuery && "content_observer".equals(Thread.currentThread().getName())
+                && cursor != null && cursor.getCount() == 1) {
+            final int originalPosition = cursor.getPosition();
+            boolean duplicate = false;
+            try {
+                if (cursor.moveToFirst()) {
+                    final String name = cursor.getString(0);
+                    final String path = cursor.getString(1);
+                    if (name != null && name.startsWith("Screenshot") && path != null
+                            && new File(path).isFile()) {
+                        duplicate = NotableScreenshotCompat.isDuplicate(uri, path);
+                    }
+                }
+            } finally {
+                cursor.moveToPosition(originalPosition);
+            }
+            if (duplicate) {
+                cursor.close();
+                Log.d(TAG, "Notable compatibility: ignored duplicate screenshot notification");
+                return new MatrixCursor(projection, 0);
+            }
+        }
+        return cursor;
+    }
+
+    // Separate, bounded process-local state; allocated only when the legacy query is used.
+    private static final class NotableScreenshotCompat {
+        private static final long DUPLICATE_WINDOW_MS = 5_000;
+        private static final LruCache<String, Long> sRecent = new LruCache<>(32);
+
+        static synchronized boolean isDuplicate(Uri uri, String path) {
+            final long now = SystemClock.elapsedRealtime();
+            final String key = uri.toString() + "\n" + path;
+            final Long previous = sRecent.get(key);
+            if (previous != null && now - previous < DUPLICATE_WINDOW_MS) {
+                return true;
+            }
+            sRecent.put(key, now);
+            return false;
+        }
     }
 
     /**
@@ -1525,7 +1583,25 @@ public abstract class ContentResolver implements ContentInterface {
             // with sufficient testing.
             return new FileInputStream(uri.getPath());
         } else {
-            AssetFileDescriptor fd = openAssetFileDescriptor(uri, "r", null);
+            final AssetFileDescriptor fd;
+            try {
+                fd = openAssetFileDescriptor(uri, "r", null);
+            } catch (SecurityException e) {
+                // Legacy Notable reopens its original image-sharing intent on resume.
+                // If the URI grant has expired, it handles an unavailable file but
+                // not a SecurityException. Preserve the denial and let it recover.
+                if (!SCHEME_CONTENT.equals(scheme)
+                        || !"com.blackberry.jot".equals(mPackageName)
+                        || !"com.blackberry.jot".equals(mContext.getPackageName())
+                        || mTargetSdkVersion != Build.VERSION_CODES.P) {
+                    throw e;
+                }
+                Log.d(TAG, "Notable compatibility: denied content stream is unavailable");
+                final FileNotFoundException unavailable =
+                        new FileNotFoundException("Content URI is not accessible");
+                unavailable.initCause(e);
+                throw unavailable;
+            }
             try {
                 return fd != null ? fd.createInputStream() : null;
             } catch (IOException e) {

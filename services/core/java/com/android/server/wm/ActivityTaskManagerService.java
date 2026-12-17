@@ -5954,6 +5954,42 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
         }
     }
 
+    @Override
+    public void noteNotableScreenshotPublication(int userId) {
+        mAmInternal.enforceCallingPermission(Manifest.permission.STATUS_BAR_SERVICE,
+                "noteNotableScreenshotPublication");
+        final int callingUid = Binder.getCallingUid();
+        final long identity = Binder.clearCallingIdentity();
+        try {
+            final PackageManager pm = mContext.getPackageManager();
+            if (callingUid != pm.getPackageUidAsUser("com.android.systemui",
+                    UserHandle.getUserId(callingUid))) {
+                throw new SecurityException("Only SystemUI may note screenshot publication");
+            }
+            final ApplicationInfo notable = pm.getApplicationInfoAsUser(
+                    "com.blackberry.jot", 0, userId);
+            // SHA-256 of the original Google Play Notable APK signing certificate.
+            final byte[] certificate = com.android.internal.util.HexDump.hexStringToByteArray(
+                    "2C57985A7B46765617A029CC6AFAE861B0E5EAAC3F9CAA0B29F41C49EBAF378B");
+            if (notable.targetSdkVersion != Build.VERSION_CODES.P
+                    || !pm.hasSigningCertificate(notable.uid, certificate,
+                            PackageManager.CERT_INPUT_SHA256)) {
+                return;
+            }
+            synchronized (mGlobalLock) {
+                if (userId == getCurrentUserId()
+                        && !mKeyguardController.isKeyguardLocked(DEFAULT_DISPLAY)) {
+                    mTaskSupervisor.getBackgroundActivityLaunchController()
+                            .noteNotableScreenshotPublication(notable.uid);
+                }
+            }
+        } catch (PackageManager.NameNotFoundException ignored) {
+            // Notable is optional; absence must not affect the normal screenshot flow.
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
     void registerCompatScaleProvider(@CompatScaleProvider.CompatScaleModeOrderId int id,
             @NonNull CompatScaleProvider provider) {
         mCompatModePackages.registerCompatScaleProvider(id, provider);

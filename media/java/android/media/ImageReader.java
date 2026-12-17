@@ -948,6 +948,13 @@ public class ImageReader implements AutoCloseable {
             executor.execute(new Runnable() {
                 @Override
                 public void run() {
+                    // The reader may have been closed after the callback was queued.
+                    // Recheck at dispatch time, as in the pre-executor implementation.
+                    synchronized (ir.mCloseLock) {
+                        if (!ir.mIsReaderValid) {
+                            return;
+                        }
+                    }
                     listener.onImageAvailable(ir);
                 }
             });

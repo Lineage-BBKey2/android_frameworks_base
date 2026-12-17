@@ -404,4 +404,7 @@ interface IActivityTaskManager {
      * @hide
      */
     void unregisterScreenCaptureObserver(IBinder activityToken, IScreenCaptureObserver observer);
+
+    /** @hide Called only by SystemUI immediately before publishing a new screenshot. */
+    void noteNotableScreenshotPublication(int userId);
 }

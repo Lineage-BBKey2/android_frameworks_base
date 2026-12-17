@@ -19,6 +19,7 @@ package com.android.systemui.screenshot;
 import static android.os.FileUtils.closeQuietly;
 
 import android.annotation.IntRange;
+import android.app.ActivityTaskManager;
 import android.content.ContentProvider;
 import android.content.ContentResolver;
 import android.content.ContentUris;
@@ -30,6 +31,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
+import android.os.RemoteException;
 import android.os.SystemClock;
 import android.os.Trace;
 import android.os.UserHandle;
@@ -328,6 +330,17 @@ public class ImageExporter {
                 writeExif(mResolver, uri, mRequestId, width, height, mCaptureTime);
                 throwIfInterrupted();
 
+                // Arm the short, one-shot compatibility allowance before the MediaStore
+                // publication notifies Notable's legacy background observer.
+                if (!mAllowOverwrite && mFileName.startsWith("Screenshot")) {
+                    try {
+                        ActivityTaskManager.getService().noteNotableScreenshotPublication(
+                                mOwner.getIdentifier());
+                    } catch (RemoteException | RuntimeException e) {
+                        // Optional compatibility must never prevent saving a screenshot.
+                        Log.w(TAG, "Could not note Notable screenshot publication", e);
+                    }
+                }
                 publishEntry(mResolver, uri);
 
                 result.timestamp = mCaptureTime.toInstant().toEpochMilli();
