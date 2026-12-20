@@ -9076,6 +9076,15 @@
                   android:excludeFromRecents="true">
         </activity>
 
+        <activity android:name="com.android.internal.app.BlackBerryHubSetupActivity"
+                  android:theme="@style/Theme.Dialog.Confirmation"
+                  android:excludeFromRecents="true"
+                  android:taskAffinity=""
+                  android:process=":ui"
+                  android:label="@string/blackberry_hub_setup_title"
+                  android:exported="false">
+        </activity>
+
         <activity android:name="com.android.internal.app.HarmfulAppWarningActivity"
                   android:theme="@style/Theme.Dialog.Confirmation"
                   android:excludeFromRecents="true"

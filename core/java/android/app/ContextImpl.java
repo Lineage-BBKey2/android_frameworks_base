@@ -2046,6 +2046,23 @@ class ContextImpl extends Context {
                             "Unable to start service " + service
                             + ": " + cn.getClassName());
                 } else if (cn.getPackageName().equals("?")) {
+                    // Legacy Privacy Shade reports QS tile add/remove telemetry through
+                    // PrivacyService. If policy denies that background start, drop only
+                    // this optional event instead of crashing its TileService.
+                    if (!requireForeground
+                            && "com.blackberry.privacyfilter".equals(getPackageName())
+                            && "com.blackberry.privacyfilter".equals(getOpPackageName())
+                            && getApplicationInfo().targetSdkVersion == Build.VERSION_CODES.O
+                            && new ComponentName("com.blackberry.privacyfilter",
+                                    "com.blackberry.privacyfilter.PrivacyService")
+                                    .equals(service.getComponent())
+                            && service.getAction() == null && service.getData() == null
+                            && "quick_setting".equals(service.getStringExtra("task"))
+                            && service.hasExtra("quick_setting_tile_on")
+                            && service.getExtras().size() == 2) {
+                        Log.d(TAG, "Privacy Shade compatibility: dropped blocked tile telemetry");
+                        return null;
+                    }
                     throw ServiceStartNotAllowedException.newInstance(requireForeground,
                             "Not allowed to start service " + service + ": " + cn.getClassName());
                 }

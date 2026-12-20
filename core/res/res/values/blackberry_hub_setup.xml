@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+     http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+-->
+<resources>
+    <string name="blackberry_hub_setup_title">Set up BlackBerry Hub+ Services</string>
+    <string name="blackberry_hub_setup_message">Privacy Shade and Redactor require BlackBerry
+        Hub+ Services to have Calendar, Contacts, and Phone permissions before they can start.
+        These permissions give Hub+ Services access to personal data.
+        Select Grant permissions to review the missing permissions in Android’s permission dialogs,
+        then open Privacy Shade or Redactor again. You can also open Settings or cancel
+        without granting access.</string>
+    <string name="blackberry_hub_setup_grant_permissions">Grant permissions</string>
+    <string name="blackberry_hub_setup_incomplete">One or more required Hub+ Services permissions
+        are still missing. You can retry the permission request or open Settings, select Permissions,
+        and allow Calendar, Contacts, and Phone. You can also cancel without granting access.</string>
+    <string name="blackberry_hub_setup_complete">Permissions granted. Open Privacy Shade or Redactor
+        again to continue.</string>
+    <string name="blackberry_hub_setup_request_unavailable">Unable to request Hub+ Services permissions.
+        You can open Settings to review them instead.</string>
+    <string name="blackberry_hub_setup_open_settings">Open settings</string>
+    <string name="blackberry_hub_setup_settings_unavailable">Unable to open Hub+ Services settings.</string>
+
+    <java-symbol type="string" name="blackberry_hub_setup_title" />
+    <java-symbol type="string" name="blackberry_hub_setup_message" />
+    <java-symbol type="string" name="blackberry_hub_setup_grant_permissions" />
+    <java-symbol type="string" name="blackberry_hub_setup_incomplete" />
+    <java-symbol type="string" name="blackberry_hub_setup_complete" />
+    <java-symbol type="string" name="blackberry_hub_setup_request_unavailable" />
+    <java-symbol type="string" name="blackberry_hub_setup_open_settings" />
+    <java-symbol type="string" name="blackberry_hub_setup_settings_unavailable" />
+</resources>

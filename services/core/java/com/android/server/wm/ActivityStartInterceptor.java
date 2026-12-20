@@ -18,6 +18,7 @@ package com.android.server.wm;
 
 import static android.Manifest.permission.MANAGE_ACTIVITY_TASKS;
 import static android.app.ActivityManager.INTENT_SENDER_ACTIVITY;
+import static android.app.ActivityManager.LOCK_TASK_MODE_NONE;
 import static android.app.ActivityOptions.ANIM_OPEN_CROSS_PROFILE_APPS;
 import static android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED;
 import static android.app.PendingIntent.FLAG_CANCEL_CURRENT;
@@ -51,6 +52,7 @@ import android.content.IIntentSender;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.PackageManagerInternal;
 import android.content.pm.ResolveInfo;
 import android.content.pm.SuspendDialogInfo;
@@ -66,6 +68,8 @@ import android.util.Slog;
 import android.util.SparseArray;
 
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.app.BlackBerryHubCompatibility;
+import com.android.internal.app.BlackBerryHubSetupActivity;
 import com.android.internal.app.BlockedAppActivity;
 import com.android.internal.app.HarmfulAppWarningActivity;
 import com.android.internal.app.SuspendedAppActivity;
@@ -281,7 +285,68 @@ class ActivityStartInterceptor {
                     null /*profilerInfo*/);
             return true;
         }
-        return false;
+        return interceptBlackBerryHubSetupIfNeeded();
+    }
+
+    private boolean interceptBlackBerryHubSetupIfNeeded() {
+        if (mAInfo == null || mAInfo.applicationInfo == null
+                || !BlackBerryHubCompatibility.SHADE_PACKAGE.equals(mAInfo.packageName)
+                || mAInfo.applicationInfo.targetSdkVersion != 26
+                || (!"com.blackberry.privacyfilter.ToggleActivity".equals(mAInfo.name)
+                        && !"com.blackberry.redactor.RDToggleActivity".equals(mAInfo.name)
+                        && !"com.blackberry.privacyfilter.ShadeSettingsActivity".equals(mAInfo.name)
+                        && !"com.blackberry.redactor.RedactorSettingsActivity".equals(mAInfo.name))
+                || getLaunchTaskFragment() != null
+                || mService.getLockTaskModeState() != LOCK_TASK_MODE_NONE) {
+            return false;
+        }
+
+        try {
+            // With overlay permission missing, the QS tiles open the settings activities
+            // rather than the toggles. Both paths need Hub+ permission setup.
+            // Either toggle can also turn an overlay off. Never replace those launches.
+            if (mIntent.getBooleanExtra("close", false)) {
+                return false;
+            }
+            final WindowProcessController shadeProcess = mService.getProcessController(
+                    mAInfo.processName, mAInfo.applicationInfo.uid);
+            if (shadeProcess != null && shadeProcess.hasForegroundServices()) {
+                return false;
+            }
+
+            final PackageManager pm = mServiceContext
+                    .createContextAsUser(UserHandle.of(mUserId), 0).getPackageManager();
+            // If Hub+ is absent (or not the tested signed version), leave the original app
+            // installation/dependency flow untouched. Never call an app provider from here.
+            if (!BlackBerryHubCompatibility.isSupportedPair(pm, mUserId)
+                    || BlackBerryHubCompatibility.hasRequiredPermissions(pm)) {
+                return false;
+            }
+
+            final Intent setupIntent = BlackBerryHubSetupActivity.createIntent(mServiceContext);
+            final ResolveInfo setupResolveInfo = mSupervisor.resolveIntent(setupIntent, null,
+                    mUserId, 0, mRealCallingUid, mRealCallingPid);
+            final ActivityInfo setupActivityInfo = mSupervisor.resolveActivity(setupIntent,
+                    setupResolveInfo, mStartFlags, null /*profilerInfo*/);
+            if (setupActivityInfo == null) {
+                Slog.w(TAG, "Privacy Shade compatibility: Hub+ setup activity could not be resolved");
+                return false;
+            }
+
+            mIntent = setupIntent;
+            mRInfo = setupResolveInfo;
+            mAInfo = setupActivityInfo;
+            mCallingPid = mRealCallingPid;
+            mCallingUid = mRealCallingUid;
+            mResolvedType = null;
+            mInTask = null;
+            Slog.i(TAG, "Privacy Shade compatibility: showing Hub+ permission setup");
+            return true;
+        } catch (RuntimeException e) {
+            // Optional compatibility UI must not prevent an otherwise valid activity launch.
+            Slog.w(TAG, "Unable to check Privacy Shade compatibility setup", e);
+            return false;
+        }
     }
 
     private boolean hasCrossProfileAnimation() {

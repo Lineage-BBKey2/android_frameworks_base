@@ -29,6 +29,7 @@ import android.compat.annotation.Overridable;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -147,6 +148,15 @@ public final class MediaProjectionManager {
                         com.android.internal.R.string
                         .config_mediaProjectionPermissionDialogComponent));
         i.setComponent(mediaProjectionPermissionDialogComponent);
+        // Legacy BlackBerry Redactor draws the redactions in separate overlay windows.
+        // Task-only capture omits those windows and exposes the original content.
+        // Request the default display through the normal, user-confirmed consent flow.
+        if ("com.blackberry.privacyfilter".equals(mContext.getPackageName())
+                && mContext.getApplicationInfo().targetSdkVersion == Build.VERSION_CODES.O) {
+            i.putExtra(EXTRA_MEDIA_PROJECTION_CONFIG,
+                    MediaProjectionConfig.createConfigForDefaultDisplay());
+            Log.d(TAG, "Privacy Shade compatibility: requesting full-display capture");
+        }
         return i;
     }
 

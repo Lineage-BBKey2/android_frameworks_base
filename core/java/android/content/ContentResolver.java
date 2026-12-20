@@ -56,9 +56,11 @@ import android.os.CancellationSignal;
 import android.os.DeadObjectException;
 import android.os.IBinder;
 import android.os.ICancellationSignal;
+import android.os.Looper;
 import android.os.OperationCanceledException;
 import android.os.ParcelFileDescriptor;
 import android.os.ParcelableException;
+import android.os.Process;
 import android.os.RemoteCallback;
 import android.os.RemoteException;
 import android.os.ServiceManager;
@@ -73,6 +75,7 @@ import android.util.Size;
 import android.util.SparseArray;
 
 import com.android.internal.annotations.GuardedBy;
+import com.android.internal.app.BlackBerryHubCompatibility;
 import com.android.internal.util.MimeIconUtils;
 
 import dalvik.system.CloseGuard;
@@ -2539,6 +2542,34 @@ public abstract class ContentResolver implements ContentInterface {
             throw new IllegalArgumentException("Unknown authority " + authority);
         }
         try {
+            if (BlackBerryHubCompatibility.CONCIERGE_AUTHORITY.equals(authority)
+                    && "com.blackberry.concierge.CHECK_PERMISSIONS".equals(method)
+                    && arg == null
+                    && BlackBerryHubCompatibility.SHADE_PACKAGE.equals(mPackageName)
+                    && BlackBerryHubCompatibility.SHADE_PACKAGE.equals(mContext.getPackageName())
+                    && mTargetSdkVersion == 26
+                    && Process.myUid() == mContext.getApplicationInfo().uid
+                    && Looper.myLooper() != Looper.getMainLooper()
+                    && extras != null && extras.size() == 1
+                    && extras.getBoolean("com.blackberry.concierge.BUNDLE_INDEPENDENT")
+                    && BlackBerryHubCompatibility.isSupportedPair(mContext.getPackageManager(),
+                            mContext.getUserId())) {
+                // This exact legacy request runs on the app's AsyncTask worker. Ask the
+                // same genuine provider, with the same attribution, to re-evaluate its
+                // grants and release any stale permission wait before the normal call.
+                final Bundle checked = provider.call(mContext.getAttributionSource(), authority,
+                        "com.blackberry.concierge.ACTION_CHECK_PERMISSIONS_DO_NOT_REQUEST",
+                        null, null);
+                Bundle.setDefusable(checked, true);
+                final boolean allowed = checked != null
+                        && checked.getBoolean("com.blackberry.extra.EXTRA_RESULT");
+                Log.d(TAG, "Privacy Shade compatibility: Hub+ permission recheck=" + allowed);
+                if (!allowed) {
+                    // A grant could have been revoked after the setup check. Use the real
+                    // failed result rather than entering an indefinite permission wait.
+                    return checked;
+                }
+            }
             final Bundle res = provider.call(mContext.getAttributionSource(),
                     authority, method, arg, extras);
             Bundle.setDefusable(res, true);
