@@ -263,6 +263,7 @@ public class GestureDetector {
     private final Handler mHandler;
     @UnsupportedAppUsage
     private final OnGestureListener mListener;
+    private final BlackBerryLauncherGestures mBlackBerryGestures;
     private OnDoubleTapListener mDoubleTapListener;
     private OnContextClickListener mContextClickListener;
 
@@ -464,6 +465,7 @@ public class GestureDetector {
         }
         mVelocityTrackerStrategy = velocityTrackerStrategy;
         init(context);
+        mBlackBerryGestures = BlackBerryLauncherGestures.create(context, listener);
     }
 
     /**
@@ -572,6 +574,9 @@ public class GestureDetector {
         }
 
         final int action = ev.getAction();
+        if (mBlackBerryGestures != null) {
+            mBlackBerryGestures.observeTouch(ev);
+        }
 
         if (mCurrentMotionEvent != null) {
             mCurrentMotionEvent.recycle();
@@ -799,6 +804,10 @@ public class GestureDetector {
                     if ((Math.abs(velocityY) > mMinimumFlingVelocity)
                             || (Math.abs(velocityX) > mMinimumFlingVelocity)) {
                         handled = mListener.onFling(mCurrentDownEvent, ev, velocityX, velocityY);
+                        if (!handled && mBlackBerryGestures != null) {
+                            handled = mBlackBerryGestures.onUnhandledFling(
+                                    ev, velocityX, velocityY, mMinimumFlingVelocity);
+                        }
                     }
                 }
                 if (mPreviousUpEvent != null) {
@@ -817,6 +826,9 @@ public class GestureDetector {
                 mIgnoreNextUpEvent = false;
                 mHandler.removeMessages(SHOW_PRESS);
                 mHandler.removeMessages(LONG_PRESS);
+                if (mBlackBerryGestures != null) {
+                    mBlackBerryGestures.finishTouch();
+                }
                 break;
 
             case MotionEvent.ACTION_CANCEL:
