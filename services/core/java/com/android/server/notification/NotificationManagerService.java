@@ -3931,6 +3931,18 @@ public class NotificationManagerService extends SystemService {
             enqueueNotificationInternal(pkg, opPkg, Binder.getCallingUid(),
                     Binder.getCallingPid(), tag, id, notification, userId,
                     /* byForegroundService= */ false, /* isAppProvided= */ true);
+
+            // The original Launcher attempts its Sparks reminder when the Home tutorial
+            // finishes. The first HOME launch may have missed the legacy permission prompt.
+            // Retry the standard prompt once the Home activity is ready, never grant here.
+            final int uid = Binder.getCallingUid();
+            if ("com.blackberry.blackberrylauncher".equals(pkg) && pkg.equals(opPkg)
+                    && tag == null && id == 151 && notification != null
+                    && "bblauncher_channel_1".equals(notification.getChannelId())
+                    && userId == UserHandle.getUserId(uid)
+                    && !mPermissionHelper.hasPermission(uid)) {
+                mHandler.postDelayed(() -> maybePromptBlackBerryLauncher(pkg, uid, userId), 500);
+            }
         }
 
         @Override
@@ -6959,6 +6971,55 @@ public class NotificationManagerService extends SystemService {
             return 0;
         }
     };
+
+    private void maybePromptBlackBerryLauncher(String pkg, int uid, int userId) {
+        // Validate the original APK and the identity of the caller again after the delay.
+        if (mPermissionHelper.hasPermission(uid)
+                || mPermissionHelper.isPermissionUserSet(pkg, userId)
+                || mPermissionHelper.isPermissionFixed(pkg, userId)
+                || mPackageManagerInternal.getPackageUid(pkg, 0, userId) != uid) {
+            return;
+        }
+        final com.android.server.pm.pkg.AndroidPackage launcher =
+                mPackageManagerInternal.getPackage(pkg);
+        if (launcher == null
+                || (launcher.getLongVersionCode() != 129 && launcher.getLongVersionCode() != 131)
+                || launcher.getTargetSdkVersion() != Build.VERSION_CODES.P
+                || !(launcher.getSigningDetails().hasSha256Certificate(
+                        com.android.internal.util.HexDump.hexStringToByteArray(
+                                "2C57985A7B46765617A029CC6AFAE861B"
+                                        + "0E5EAAC3F9CAA0B29F41C49EBAF378B"))
+                        || (launcher.getLongVersionCode() == 131
+                                && launcher.getSigningDetails().hasSha256Certificate(
+                                        com.android.internal.util.HexDump.hexStringToByteArray(
+                                                "93940C5A5366D4D98F56730F109B9624"
+                                                        + "967D8CD9BF4F055185161753B1915AEC"))))) {
+            return;
+        }
+        final ComponentName home = mPackageManagerInternal.getDefaultHomeActivity(userId);
+        if (home == null || !pkg.equals(home.getPackageName())
+                || !(pkg + ".MainActivity").equals(home.getClassName())) {
+            return;
+        }
+        // Re-resolve the current eligible task; do not use a stale task or launch from
+        // the background. PermissionPolicyService still checks all its ordinary conditions.
+        // If an ordinary permission prompt is already on top, Launcher is paused.
+        if (!mAtm.hasResumedActivity(uid)) {
+            Slog.d(TAG, "BlackBerry Launcher compatibility: Home not resumed; no prompt");
+            return;
+        }
+        final int taskId = mAtm.getTaskToShowPermissionDialogOn(pkg, uid);
+        if (taskId == ActivityTaskManager.INVALID_TASK_ID) {
+            Slog.d(TAG, "BlackBerry Launcher compatibility: no eligible Home task");
+            return;
+        }
+        final PermissionPolicyInternal policy =
+                LocalServices.getService(PermissionPolicyInternal.class);
+        if (policy != null) {
+            Slog.d(TAG, "BlackBerry Launcher compatibility: checking Sparks permission prompt");
+            policy.showNotificationPromptIfNeeded(pkg, userId, taskId);
+        }
+    }
 
     private void handleNotificationPermissionChange(String pkg, @UserIdInt int userId) {
         if (!mUmInternal.isUserInitialized(userId)) {

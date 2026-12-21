@@ -135,6 +135,12 @@ public abstract class ActivityTaskManagerInternal {
      */
     public abstract ComponentName getHomeActivityForUser(int userId);
 
+    /**
+     * Handle an authenticated legacy Launcher double-tap broadcast. Only the activity
+     * manager's direct broadcast entry point calls this; not exposed through Binder.
+     */
+    public void handleBlackBerryLauncherDoubleTap(int uid, int pid, long eventTime) {}
+
     public abstract void onLocalVoiceInteractionStarted(IBinder callingActivity,
             IVoiceInteractionSession mSession,
             IVoiceInteractor mInteractor);

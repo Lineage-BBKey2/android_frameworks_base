@@ -52,9 +52,11 @@ import android.content.IIntentSender;
 import android.content.Intent;
 import android.content.IntentSender;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageManagerInternal;
 import android.content.pm.ResolveInfo;
+import android.content.pm.ServiceInfo;
 import android.content.pm.SuspendDialogInfo;
 import android.content.pm.UserInfo;
 import android.content.pm.UserPackage;
@@ -63,6 +65,7 @@ import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.UserHandle;
 import android.os.UserManager;
+import android.provider.Settings;
 import android.util.Pair;
 import android.util.Slog;
 import android.util.SparseArray;
@@ -74,6 +77,7 @@ import com.android.internal.app.BlockedAppActivity;
 import com.android.internal.app.HarmfulAppWarningActivity;
 import com.android.internal.app.SuspendedAppActivity;
 import com.android.internal.app.UnlaunchableAppActivity;
+import com.android.internal.util.HexDump;
 import com.android.server.LocalServices;
 import com.android.server.am.ActivityManagerService;
 import com.android.server.wm.ActivityInterceptorCallback.ActivityInterceptResult;
@@ -285,7 +289,88 @@ class ActivityStartInterceptor {
                     null /*profilerInfo*/);
             return true;
         }
+        if (interceptBlackBerrySparksSettingsIfNeeded()) {
+            return true;
+        }
         return interceptBlackBerryHubSetupIfNeeded();
+    }
+
+    private boolean interceptBlackBerrySparksSettingsIfNeeded() {
+        final String launcher = "com.blackberry.blackberrylauncher";
+        final String settingsPackage = "com.android.settings";
+        if (!launcher.equals(mCallingPackage)
+                || !Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS.equals(mIntent.getAction())
+                || mAInfo == null
+                || !settingsPackage.equals(mAInfo.packageName)
+                || !"com.android.settings.Settings$NotificationAccessSettingsActivity"
+                        .equals(mAInfo.name)
+                || mComponentSpecified || mIntent.getData() != null
+                || mIntent.getSelector() != null || mResolvedType != null
+                || (mIntent.getExtras() != null && !mIntent.getExtras().isEmpty())
+                || getLaunchTaskFragment() != null
+                || mService.getLockTaskModeState() != LOCK_TASK_MODE_NONE
+                || UserHandle.getUserId(mCallingUid) != mUserId) {
+            return false;
+        }
+
+        try {
+            final PackageManager pm = mServiceContext
+                    .createContextAsUser(UserHandle.of(mUserId), 0).getPackageManager();
+            final PackageInfo pkg = pm.getPackageInfo(launcher, 0);
+            if (pkg.applicationInfo == null || pkg.applicationInfo.uid != mCallingUid
+                    || !pkg.applicationInfo.enabled
+                    || (pkg.getLongVersionCode() != 129 && pkg.getLongVersionCode() != 131)
+                    || pkg.applicationInfo.targetSdkVersion != 28
+                    || !(pm.hasSigningCertificate(launcher,
+                            HexDump.hexStringToByteArray(
+                                    "2C57985A7B46765617A029CC6AFAE861B"
+                                            + "0E5EAAC3F9CAA0B29F41C49EBAF378B"),
+                            PackageManager.CERT_INPUT_SHA256)
+                            || (pkg.getLongVersionCode() == 131
+                                    && pm.hasSigningCertificate(launcher,
+                                            HexDump.hexStringToByteArray(
+                                                    "93940C5A5366D4D98F56730F109B9624"
+                                                            + "967D8CD9BF4F055185161753B1915AEC"),
+                                            PackageManager.CERT_INPUT_SHA256)))) {
+                return false;
+            }
+
+            final ComponentName listener = new ComponentName(launcher,
+                    launcher + ".data.NotificationTracker");
+            final ServiceInfo service = pm.getServiceInfo(listener, 0);
+            if (!service.enabled
+                    || !android.Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE
+                            .equals(service.permission)) {
+                return false;
+            }
+
+            // The original app opens the generic list. Use Android's existing per-listener
+            // Settings action instead. Keep the original caller identity, task and options.
+            final Intent detail = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .setPackage(settingsPackage)
+                    .setFlags(mIntent.getFlags())
+                    .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                            listener.flattenToString());
+            final ResolveInfo rInfo = mSupervisor.resolveIntent(detail, null, mUserId, 0,
+                    mCallingUid, mCallingPid);
+            final ActivityInfo aInfo = mSupervisor.resolveActivity(detail, rInfo, mStartFlags,
+                    null /*profilerInfo*/);
+            if (aInfo == null || !settingsPackage.equals(aInfo.packageName)
+                    || !aInfo.exported || aInfo.permission != null
+                    || aInfo.applicationInfo == null || mAInfo.applicationInfo == null
+                    || aInfo.applicationInfo.uid != mAInfo.applicationInfo.uid) {
+                return false;
+            }
+            mIntent = detail;
+            mRInfo = rInfo;
+            mAInfo = aInfo;
+            mResolvedType = null;
+            Slog.i(TAG, "BlackBerry Launcher compatibility: opening Sparks notification access");
+            return true;
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            // Keep the original Settings launch if the optional compatibility path is unavailable.
+            return false;
+        }
     }
 
     private boolean interceptBlackBerryHubSetupIfNeeded() {

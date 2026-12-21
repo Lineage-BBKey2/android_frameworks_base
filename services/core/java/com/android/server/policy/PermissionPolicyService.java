@@ -47,6 +47,7 @@ import android.companion.virtual.VirtualDeviceManager;
 import android.compat.annotation.ChangeId;
 import android.compat.annotation.EnabledAfter;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -1223,8 +1224,21 @@ public final class PermissionPolicyService extends SystemService {
         @Override
         public boolean shouldShowNotificationDialogForTask(TaskInfo taskInfo, String currPkg,
                 String callingPkg, Intent intent, String activityName) {
-            return shouldShowNotificationDialogOrClearFlags(taskInfo, currPkg, callingPkg, intent,
-                    null, activityName, false);
+            final boolean eligible = shouldShowNotificationDialogOrClearFlags(taskInfo, currPkg,
+                    callingPkg, intent, null, activityName, false);
+            if ("com.blackberry.blackberrylauncher".equals(currPkg) && taskInfo != null) {
+                Slog.d(LOG_TAG, "BlackBerry Launcher compatibility: task eligibility=" + eligible
+                        + " taskId=" + taskInfo.taskId + " reportedName=" + activityName
+                        + " focused=" + taskInfo.isFocused + " visible=" + taskInfo.isVisible
+                        + " running=" + taskInfo.isRunning
+                        + " type=" + taskInfo.topActivityType
+                        + " top=" + taskInfo.topActivity + " base=" + taskInfo.baseActivity
+                        + " intentComponent=" + (intent == null ? null : intent.getComponent())
+                        + " homeIntent=" + (intent != null
+                                && Intent.ACTION_MAIN.equals(intent.getAction())
+                                && intent.hasCategory(Intent.CATEGORY_HOME)));
+            }
+            return eligible;
         }
 
         private boolean isNoDisplayActivity(@NonNull ActivityInfo aInfo) {
@@ -1275,9 +1289,47 @@ public final class PermissionPolicyService extends SystemService {
             return isLauncherIntent(intent)
                     || (options != null && options.isEligibleForLegacyPermissionPrompt())
                     || isTaskStartedFromLauncher(currPkg, taskInfo)
+                    || isBlackBerryLauncherHome(taskInfo, currPkg, intent)
                     || (isTaskPotentialTrampoline(topActivityName, currPkg, callingPkg, taskInfo,
                     intent)
                     && (!startedActivity || pkgHasRunningLauncherTask(currPkg, taskInfo)));
+        }
+
+        // BlackBerry Launcher starts as HOME instead of LAUNCHER. Let its original
+        // Sparks reminder use the standard legacy POST_NOTIFICATIONS consent flow.
+        // Do not treat arbitrary HOME intents or unrelated activities as eligible.
+        private boolean isBlackBerryLauncherHome(TaskInfo taskInfo, String currPkg,
+                Intent intent) {
+            final String launcher = "com.blackberry.blackberrylauncher";
+            if (!launcher.equals(currPkg)) {
+                return false;
+            }
+            final ComponentName mainActivity = new ComponentName(launcher,
+                    launcher + ".MainActivity");
+            // Activity-start callbacks and existing-task lookups may report the activity
+            // name in different formats. Match the actual resolved components instead.
+            if (taskInfo.topActivityType != android.app.WindowConfiguration.ACTIVITY_TYPE_HOME
+                    || !Intent.ACTION_MAIN.equals(intent.getAction())
+                    || !intent.hasCategory(Intent.CATEGORY_HOME)
+                    || !mainActivity.equals(intent.getComponent())
+                    || !mainActivity.equals(taskInfo.baseActivity)
+                    || !mainActivity.equals(taskInfo.topActivity)) {
+                return false;
+            }
+
+            final AndroidPackage pkg = mPackageManagerInternal.getPackage(launcher);
+            return pkg != null
+                    && (pkg.getLongVersionCode() == 129 || pkg.getLongVersionCode() == 131)
+                    && pkg.getTargetSdkVersion() == Build.VERSION_CODES.P
+                    && (pkg.getSigningDetails().hasSha256Certificate(
+                            com.android.internal.util.HexDump.hexStringToByteArray(
+                                    "2C57985A7B46765617A029CC6AFAE861B"
+                                            + "0E5EAAC3F9CAA0B29F41C49EBAF378B"))
+                            || (pkg.getLongVersionCode() == 131
+                                    && pkg.getSigningDetails().hasSha256Certificate(
+                                            com.android.internal.util.HexDump.hexStringToByteArray(
+                                                    "93940C5A5366D4D98F56730F109B9624"
+                                                            + "967D8CD9BF4F055185161753B1915AEC"))));
         }
 
         private boolean isTaskPotentialTrampoline(String activityName, String currPkg,

@@ -261,6 +261,7 @@ import com.android.internal.protolog.ProtoLog;
 import com.android.internal.util.ArrayUtils;
 import com.android.internal.util.FastPrintWriter;
 import com.android.internal.util.FrameworkStatsLog;
+import com.android.internal.util.HexDump;
 import com.android.internal.util.function.pooled.PooledLambda;
 import com.android.server.LocalManagerRegistry;
 import com.android.server.LocalServices;
@@ -288,6 +289,8 @@ import com.android.server.uri.NeededUriGrants;
 import com.android.server.uri.UriGrantsManagerInternal;
 import com.android.server.wallpaper.WallpaperManagerInternal;
 import com.android.wm.shell.Flags;
+
+import lineageos.providers.LineageSettings;
 
 import org.lineageos.internal.applications.LineageActivityManager;
 
@@ -6149,6 +6152,86 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
     }
 
     final class LocalService extends ActivityTaskManagerInternal {
+
+        @Override
+        public void handleBlackBerryLauncherDoubleTap(int uid, int pid, long eventTime) {
+            final String pkg = "com.blackberry.blackberrylauncher";
+            final ComponentName home = new ComponentName(pkg, pkg + ".MainActivity");
+            final int userId = UserHandle.getUserId(uid);
+            // Discard delayed requests rather than putting the device to sleep after
+            // the user has moved on. The event time also protects against a newer wakeup.
+            if (pid <= 0 || SystemClock.uptimeMillis() - eventTime > 1000
+                    || userId != getCurrentUserId()) {
+                return;
+            }
+
+            try {
+                final PackageManagerInternal pm = LocalServices.getService(
+                        PackageManagerInternal.class);
+                if (pm == null || pm.getPackageUid(pkg, 0, userId) != uid
+                        || !home.equals(pm.getDefaultHomeActivity(userId))) {
+                    return;
+                }
+                final com.android.server.pm.pkg.AndroidPackage launcher = pm.getPackage(pkg);
+                if (launcher == null
+                        || (launcher.getLongVersionCode() != 129
+                                && launcher.getLongVersionCode() != 131)
+                        || launcher.getTargetSdkVersion() != Build.VERSION_CODES.P
+                        || !(launcher.getSigningDetails().hasSha256Certificate(
+                                HexDump.hexStringToByteArray(
+                                        "2C57985A7B46765617A029CC6AFAE861B"
+                                                + "0E5EAAC3F9CAA0B29F41C49EBAF378B"))
+                                || (launcher.getLongVersionCode() == 131
+                                        && launcher.getSigningDetails().hasSha256Certificate(
+                                                HexDump.hexStringToByteArray(
+                                                        "93940C5A5366D4D98F56730F109B9624"
+                                                                + "967D8CD9BF4F055185161753B1915AEC"))))) {
+                    return;
+                }
+
+                final UserManager um = mContext.getSystemService(UserManager.class);
+                final PowerManager power = mContext.getSystemService(PowerManager.class);
+                final Resources res = mContext.getResources();
+                if (um == null || !um.isUserUnlocked(UserHandle.of(userId))
+                        || power == null || !power.isInteractive()
+                        || !res.getBoolean(org.lineageos.platform.internal.R.bool.
+                                config_dt2sGestureAvailable)
+                        || LineageSettings.System.getIntForUser(mContext.getContentResolver(),
+                                LineageSettings.System.DOUBLE_TAP_SLEEP_GESTURE,
+                                res.getBoolean(org.lineageos.platform.internal.R.bool.
+                                        config_dt2sGestureEnabledByDefault) ? 1 : 0,
+                                userId) == 0) {
+                    return;
+                }
+
+                synchronized (mGlobalLock) {
+                    final ActivityRecord top = mRootWindowContainer.getTopResumedActivity();
+                    final DisplayContent display = mRootWindowContainer.getDefaultDisplay();
+                    if (userId != getCurrentUserId()
+                            || mKeyguardController.isKeyguardLocked(DEFAULT_DISPLAY)
+                            || getLockTaskModeState() != LOCK_TASK_MODE_NONE
+                            || top == null || top.mUserId != userId
+                            || top.getDisplayId() != DEFAULT_DISPLAY
+                            || !top.isActivityTypeHome() || !top.isState(RESUMED)
+                            || !top.isVisibleRequested()
+                            || !home.equals(top.mActivityComponent)
+                            || top.info.applicationInfo.uid != uid
+                            || top.app == null || top.app.getPid() != pid
+                            || display == null || display.mCurrentFocus == null
+                            || display.mCurrentFocus.mActivityRecord != top) {
+                        return;
+                    }
+                }
+
+                // Do not call into power manager while holding the window manager lock.
+                if (SystemClock.uptimeMillis() - eventTime <= 1000) {
+                    Slog.d(TAG, "BlackBerry Launcher compatibility: double-tap to sleep");
+                    power.goToSleep(eventTime);
+                }
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "Unable to handle BlackBerry Launcher double tap", e);
+            }
+        }
 
         @Override
         public ComponentName getHomeActivityForUser(int userId) {

@@ -741,6 +741,23 @@ class BroadcastController {
                         resultExtras, requiredPermissions, excludedPermissions, excludedPackages,
                         appOp, bOptions, serialized, sticky, callingPid, callingUid, callingUid,
                         callingPid, userId, BackgroundStartPrivileges.NONE, null, null);
+
+                // The original BlackBerry Launcher emits this unprotected broadcast on
+                // a double tap. Use the real Binder sender, not untrusted Intent extras
+                // or receiver-side sender identity, which the legacy APK does not share.
+                if (result == ActivityManager.BROADCAST_SUCCESS && !serialized && !sticky
+                        && "android.intent.action.LAUNCHER_D_TAP".equals(intent.getAction())
+                        && intent.getComponent() == null && intent.getPackage() == null
+                        && callerApp != null
+                        && "com.blackberry.blackberrylauncher".equals(callerApp.info.packageName)
+                        && callerApp.info.uid == callingUid && callerApp.getPid() == callingPid
+                        && userId == UserHandle.getUserId(callingUid)) {
+                    final long eventTime = SystemClock.uptimeMillis();
+                    // Do not acquire the window manager lock or consult settings under
+                    // the activity manager lock. Normal broadcast delivery is unchanged.
+                    mService.mHandler.post(() -> mService.mAtmInternal
+                            .handleBlackBerryLauncherDoubleTap(callingUid, callingPid, eventTime));
+                }
             } finally {
                 Binder.restoreCallingIdentity(origId);
                 Trace.traceEnd(Trace.TRACE_TAG_ACTIVITY_MANAGER);

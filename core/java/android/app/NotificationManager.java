@@ -41,6 +41,7 @@ import android.compat.annotation.UnsupportedAppUsage;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.ShortcutInfo;
@@ -49,12 +50,16 @@ import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.StrictMode;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.provider.Settings.Global;
@@ -780,11 +785,131 @@ public class NotificationManager {
 
         try {
             if (localLOGV) Log.v(TAG, pkg + ": notify(" + id + ", " + notification + ")");
+            final boolean sparks = isBlackBerrySparksKey(tag, id, user);
+            final long sparksGeneration = sparks ? clearBlackBerrySparksReminder() : 0;
+            final boolean rememberSparks = sparks
+                    && "bblauncher_channel_1".equals(notification.getChannelId())
+                    && mContext.checkSelfPermission(POST_NOTIFICATIONS) != PERMISSION_GRANTED
+                    && isSupportedBlackBerryLauncher();
             service.enqueueNotificationWithTag(pkg, mContext.getOpPackageName(), tag, id,
                     fixNotification(notification), user.getIdentifier());
+            if (rememberSparks) {
+                try {
+                    rememberBlackBerrySparksReminder(notification, sparksGeneration);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "BlackBerry Launcher compatibility: unable to retain reminder", e);
+                }
+            }
         } catch (RemoteException e) {
             throw e.rethrowFromSystemServer();
         }
+    }
+
+    // Process-local and bounded: keep only the original Sparks notification, never
+    // deliver while POST_NOTIFICATIONS is denied, and discard on cancellation.
+    private static final String BLACKBERRY_LAUNCHER = "com.blackberry.blackberrylauncher";
+    private static final Object sBlackBerrySparksLock = new Object();
+    private static Runnable sPendingBlackBerrySparksReminder;
+    private static long sBlackBerrySparksGeneration;
+    private static final long BLACKBERRY_SPARKS_RETRY_WINDOW_MS = 5 * 60 * 1000L;
+
+    private boolean isBlackBerrySparksKey(@Nullable String tag, int id, UserHandle user) {
+        return tag == null && id == 151 && BLACKBERRY_LAUNCHER.equals(mContext.getPackageName())
+                && BLACKBERRY_LAUNCHER.equals(mContext.getOpPackageName())
+                && mContext.getApplicationInfo().uid == Process.myUid()
+                && user.getIdentifier() == UserHandle.myUserId();
+    }
+
+    private boolean isSupportedBlackBerryLauncher() {
+        if (mContext.getApplicationInfo().targetSdkVersion != Build.VERSION_CODES.P) {
+            return false;
+        }
+        try {
+            final PackageManager pm = mContext.getPackageManager();
+            final PackageInfo pkg = pm.getPackageInfo(BLACKBERRY_LAUNCHER, 0);
+            return (pkg.getLongVersionCode() == 129 || pkg.getLongVersionCode() == 131)
+                    && (pm.hasSigningCertificate(BLACKBERRY_LAUNCHER,
+                            com.android.internal.util.HexDump.hexStringToByteArray(
+                                    "2C57985A7B46765617A029CC6AFAE861B"
+                                            + "0E5EAAC3F9CAA0B29F41C49EBAF378B"),
+                            PackageManager.CERT_INPUT_SHA256)
+                            || (pkg.getLongVersionCode() == 131
+                                    && pm.hasSigningCertificate(BLACKBERRY_LAUNCHER,
+                                            com.android.internal.util.HexDump.hexStringToByteArray(
+                                                    "93940C5A5366D4D98F56730F109B9624"
+                                                            + "967D8CD9BF4F055185161753B1915AEC"),
+                                            PackageManager.CERT_INPUT_SHA256)));
+        } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static long clearBlackBerrySparksReminder() {
+        synchronized (sBlackBerrySparksLock) {
+            sPendingBlackBerrySparksReminder = null;
+            return ++sBlackBerrySparksGeneration;
+        }
+    }
+
+    private void rememberBlackBerrySparksReminder(Notification notification, long generation) {
+        final Context appContext = mContext.getApplicationContext();
+        if (appContext == null) {
+            return;
+        }
+        final NotificationManager manager = appContext.getSystemService(NotificationManager.class);
+        if (manager == null) {
+            return;
+        }
+        final Handler handler = new Handler(Looper.getMainLooper());
+        final Notification original = notification.clone();
+        final long deadline = SystemClock.elapsedRealtime() + BLACKBERRY_SPARKS_RETRY_WINDOW_MS;
+        final Runnable retry = new Runnable() {
+            @Override
+            public void run() {
+                synchronized (sBlackBerrySparksLock) {
+                    if (sPendingBlackBerrySparksReminder != this) {
+                        return;
+                    }
+                    if (SystemClock.elapsedRealtime() >= deadline) {
+                        sPendingBlackBerrySparksReminder = null;
+                        return;
+                    }
+                    if (appContext.checkSelfPermission(POST_NOTIFICATIONS) != PERMISSION_GRANTED) {
+                        handler.postDelayed(this, 1000);
+                        return;
+                    }
+                    sPendingBlackBerrySparksReminder = null;
+                    try {
+                        if (manager.areNotificationsEnabled()
+                                && !manager.isNotificationListenerAccessGranted(new ComponentName(
+                                        BLACKBERRY_LAUNCHER,
+                                        BLACKBERRY_LAUNCHER + ".data.NotificationTracker"))) {
+                            // A concurrent grant may have allowed the initial post after all.
+                            for (StatusBarNotification active : manager.getActiveNotifications()) {
+                                if (active.getId() == 151 && active.getTag() == null) {
+                                    return;
+                                }
+                            }
+                            // Same app UID, same notification ID, same PendingIntents.
+                            // The normal posting path checks permission and channel state again.
+                            Log.d(TAG, "BlackBerry Launcher compatibility: retrying Sparks reminder");
+                            manager.notify(151, original);
+                        }
+                    } catch (RuntimeException e) {
+                        Log.w(TAG, "BlackBerry Launcher compatibility: reminder retry failed", e);
+                    }
+                }
+            }
+        };
+        synchronized (sBlackBerrySparksLock) {
+            // A cancel or replacement may have arrived during the initial Binder call.
+            if (sBlackBerrySparksGeneration != generation) {
+                return;
+            }
+            sPendingBlackBerrySparksReminder = retry;
+        }
+        Log.d(TAG, "BlackBerry Launcher compatibility: waiting for notification consent");
+        handler.postDelayed(retry, 1000);
     }
 
     /**
@@ -914,6 +1039,9 @@ public class NotificationManager {
     @UnsupportedAppUsage
     public void cancelAsUser(@Nullable String tag, int id, UserHandle user)
     {
+        if (isBlackBerrySparksKey(tag, id, user)) {
+            clearBlackBerrySparksReminder();
+        }
         if (Flags.nmBinderPerfThrottleNotify()) {
             synchronized (mEnqueueThrottleLock) {
                 mEnqueuedNotificationKeys.remove(toEnqueuedNotificationKey(tag, id));
@@ -937,6 +1065,11 @@ public class NotificationManager {
      */
     public void cancelAll()
     {
+        if (BLACKBERRY_LAUNCHER.equals(mContext.getPackageName())
+                && mContext.getApplicationInfo().uid == Process.myUid()
+                && mContext.getUserId() == UserHandle.myUserId()) {
+            clearBlackBerrySparksReminder();
+        }
         if (Flags.nmBinderPerfThrottleNotify()) {
             synchronized (mEnqueueThrottleLock) {
                 mEnqueuedNotificationKeys.evictAll();
