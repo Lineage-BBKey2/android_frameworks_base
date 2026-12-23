@@ -45,6 +45,7 @@ import android.util.AttributeSet;
 import android.view.WindowInsets;
 import android.view.WindowInsetsAnimationControlListener;
 import android.view.WindowInsetsAnimationController;
+import android.view.WindowInsetsController;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -228,7 +229,17 @@ public class KeyguardPasswordView extends KeyguardAbsKeyInputView {
 
     @Override
     public boolean startDisappearAnimation(Runnable finishRunnable) {
-        getWindowInsetsController().controlWindowInsetsAnimation(ime(),
+        final WindowInsetsController insetsController = getWindowInsetsController();
+        final WindowInsets insets = getRootWindowInsets();
+        // A user-controlled IME animation may never call back without IME control.
+        // Return false so the security container completes the hide without an animation.
+        if (insetsController == null || insets == null || !insets.isVisible(ime())
+                || !canControlIme(insetsController)) {
+            runOnFinishImeAnimationRunnable();
+            return false;
+        }
+
+        insetsController.controlWindowInsetsAnimation(ime(),
                 100,
                 Interpolators.LINEAR, null, new WindowInsetsAnimationControlListener() {
 
@@ -294,6 +305,16 @@ public class KeyguardPasswordView extends KeyguardAbsKeyInputView {
                     }
                 });
         return true;
+    }
+
+    private static boolean canControlIme(WindowInsetsController insetsController) {
+        final boolean[] controllable = {false};
+        final WindowInsetsController.OnControllableInsetsChangedListener listener =
+                (controller, types) -> controllable[0] = (types & ime()) != 0;
+        // Registration reports the current controllable types synchronously.
+        insetsController.addOnControllableInsetsChangedListener(listener);
+        insetsController.removeOnControllableInsetsChangedListener(listener);
+        return controllable[0];
     }
 
     @Override
