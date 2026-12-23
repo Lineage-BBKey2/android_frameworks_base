@@ -91,14 +91,22 @@ public class KeyguardPasswordViewController
 
     private final View.OnKeyListener mKeyListener = (v, keyCode, keyEvent) -> {
         // Ignore SPACE as a confirm key to allow the space character within passwords.
-        final boolean isKeyboardEnterKey = keyEvent != null
-                && KeyEvent.isConfirmKey(keyCode) && keyCode != KeyEvent.KEYCODE_SPACE
-                && keyEvent.getAction() == KeyEvent.ACTION_UP;
-        if (isKeyboardEnterKey) {
-            verifyPasswordAndUnlock();
-            return true;
+        if (keyEvent == null || !KeyEvent.isConfirmKey(keyCode) || keyCode == KeyEvent.KEYCODE_SPACE) {
+            return false;
         }
-        return false;
+
+        switch (keyEvent.getAction()) {
+            case KeyEvent.ACTION_DOWN:
+                // Prevent the password field from scheduling its default long-click callback.
+                return true;
+            case KeyEvent.ACTION_UP:
+                if (!keyEvent.isCanceled()) {
+                    verifyPasswordAndUnlock();
+                }
+                return true;
+            default:
+                return false;
+        }
     };
 
     private final TextWatcher mTextWatcher = new TextWatcher() {

@@ -193,14 +193,22 @@ class KeyguardPasswordViewControllerTest : SysuiTestCase() {
         keyguardPasswordViewController.onViewAttached()
         verify(passwordEntry).setOnKeyListener(keyListenerArgumentCaptor.capture())
 
-        val eventHandled =
-            keyListenerArgumentCaptor.value.onKey(
-                keyguardPasswordView,
+        val listener = keyListenerArgumentCaptor.value
+        assertFalse(
+            listener.onKey(
+                passwordEntry,
+                KeyEvent.KEYCODE_SPACE,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_SPACE),
+            )
+        )
+        assertFalse(
+            listener.onKey(
+                passwordEntry,
                 KeyEvent.KEYCODE_SPACE,
                 KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SPACE),
             )
-
-        assertFalse("Unlock attempted.", eventHandled)
+        )
+        verify(keyguardPasswordView, never()).enteredCredential
     }
 
     @Test
@@ -212,13 +220,40 @@ class KeyguardPasswordViewControllerTest : SysuiTestCase() {
         keyguardPasswordViewController.onViewAttached()
         verify(passwordEntry).setOnKeyListener(keyListenerArgumentCaptor.capture())
 
-        val eventHandled =
-            keyListenerArgumentCaptor.value.onKey(
-                keyguardPasswordView,
+        val listener = keyListenerArgumentCaptor.value
+        assertTrue(
+            listener.onKey(
+                passwordEntry,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER),
+            )
+        )
+        verify(keyguardPasswordView, never()).enteredCredential
+
+        assertTrue(
+            listener.onKey(
+                passwordEntry,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER),
             )
+        )
+        verify(keyguardPasswordView).enteredCredential
+    }
 
-        assertTrue("Unlock not attempted.", eventHandled)
+    @Test
+    fun testCanceledEnterKeyDoesNotSubmitPassword() {
+        keyguardPasswordViewController.onViewAttached()
+        verify(passwordEntry).setOnKeyListener(keyListenerArgumentCaptor.capture())
+
+        val keyUp = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER)
+        val canceledKeyUp = KeyEvent.changeFlags(keyUp, KeyEvent.FLAG_CANCELED)
+        assertTrue(
+            keyListenerArgumentCaptor.value.onKey(
+                passwordEntry,
+                KeyEvent.KEYCODE_ENTER,
+                canceledKeyUp,
+            )
+        )
+        verify(keyguardPasswordView, never()).enteredCredential
     }
 }
